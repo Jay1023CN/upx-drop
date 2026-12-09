@@ -672,7 +672,7 @@
        <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
          <TextBlock Text="UPX Drop" FontSize="18" FontWeight="SemiBold" Foreground="#1D1D1F"/>
-         <TextBlock x:Name="AppVersion" Text="v1.3.2" FontSize="11.5" Foreground="#86868B" Margin="8,3,0,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="AppVersion" Text="v1.4.0" FontSize="11.5" Foreground="#86868B" Margin="8,3,0,0" VerticalAlignment="Center"/>
         </StackPanel>
         <TextBlock Text="EXE / DLL 批量压缩与解压" FontSize="11.5" Foreground="#6E6E73" Margin="0,1,0,0"/>
        </StackPanel>
