@@ -16,11 +16,20 @@ using Microsoft.Win32;
 namespace UpxDrop {
  public partial class Program {
   Window window; ListView files; TextBox details; TextBlock summary, engineLabel;
+  TextBlock queueCountText, visibleCountText, totalSizeText, savedLabelText, savedSizeText, doneCountText, emptyTitleText, emptyHintText, progressText, updateStatusText;
+  Button start, stop, engineButton, downloadButton, updateButton, retryButton, removeButton, clearButton, exportButton, revealButton, addButton, folderButton, emptyTutorialButton;
   ICollectionView view; TextBox search; ComboBox filter; ProgressBar progress;
   CancellationTokenSource scanCancellation; bool scanning; int batchDone, batchTotal;
-  ComboBox preset, mode, overlay, icons; CheckBox auto, backup, allMethods, exports, relocs, force, autoUpdate; FrameworkElement advanced; Button start, stop, engineButton, downloadButton, updateButton;
+  ComboBox preset, mode, overlay, icons; CheckBox auto, backup, allMethods, exports, relocs, force, autoUpdate; FrameworkElement advanced;
   EntryCollection entries = new EntryCollection();
   CancellationTokenSource cancellation, updateCancellation; bool busy, closeRequested, updateChecking; string engine, embeddedEngine; PendingUpdate pendingUpdate;
+  // Active parallel batch state (UI-thread confined)
+  List<Task> activeWorkers;
+  UpxRunner activeRunner;
+  PackOptions activeOptions;
+  bool activeDecompress;
+  int activeSuccess, activeFailed, activeSkipped, maxBatchWorkers;
+  long activeSaved;
   readonly string SettingFile;
   public Program(string settingsPath = null) { SettingFile = settingsPath ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpxDrop", "settings.txt"); }
   T Find<T>(string name) where T : class { return window.FindName(name) as T; }
@@ -33,10 +42,20 @@ namespace UpxDrop {
    using (var stream = typeof(Program).Assembly.GetManifestResourceStream("MainWindow.xaml")) window = (Window)XamlReader.Load(stream);
    LoadBrandIcon();
    files = Find<ListView>("Files"); details = Find<TextBox>("Details"); summary = Find<TextBlock>("Summary"); engineLabel = Find<TextBlock>("EngineLabel");
+   queueCountText = Find<TextBlock>("QueueCount"); visibleCountText = Find<TextBlock>("VisibleCount");
+   totalSizeText = Find<TextBlock>("TotalSize"); savedLabelText = Find<TextBlock>("SavedLabel");
+   savedSizeText = Find<TextBlock>("SavedSize"); doneCountText = Find<TextBlock>("DoneCount");
+   emptyTitleText = Find<TextBlock>("EmptyTitle"); emptyHintText = Find<TextBlock>("EmptyHint");
+   progressText = Find<TextBlock>("ProgressText"); updateStatusText = Find<TextBlock>("UpdateStatus");
    preset = Find<ComboBox>("Preset"); mode = Find<ComboBox>("Mode"); auto = Find<CheckBox>("AutoStart");
    start = Find<Button>("StartButton"); stop = Find<Button>("StopButton"); engineButton = Find<Button>("EngineButton"); downloadButton = Find<Button>("DownloadButton");
+   retryButton = Find<Button>("RetryButton"); removeButton = Find<Button>("RemoveButton"); clearButton = Find<Button>("ClearButton");
+   exportButton = Find<Button>("ExportButton"); revealButton = Find<Button>("RevealButton");
+   addButton = Find<Button>("AddButton"); folderButton = Find<Button>("FolderButton");
+   emptyTutorialButton = Optional<Button>("EmptyTutorialButton");
    advanced = Find<FrameworkElement>("AdvancedOptions"); overlay = Find<ComboBox>("Overlay"); icons = Find<ComboBox>("Icons");
    backup = Find<CheckBox>("Backup"); allMethods = Find<CheckBox>("AllMethods"); exports = Find<CheckBox>("CompressExports"); relocs = Find<CheckBox>("StripRelocs"); force = Find<CheckBox>("Force"); autoUpdate = Find<CheckBox>("AutoUpdate"); updateButton = Find<Button>("UpdateButton");
+   CacheAppearanceControls();
    engine = embeddedEngine = EngineDownload.InstallEmbedded();
    if (File.Exists(SettingFile)) {
     try { var settings = File.ReadAllLines(SettingFile); if (settings.Length >= 3) {
@@ -56,38 +75,43 @@ namespace UpxDrop {
    UpdateEngine(); files.ItemsSource = entries; view = CollectionViewSource.GetDefaultView(entries);
    search = Find<TextBox>("SearchBox"); filter = Find<ComboBox>("StatusFilter"); progress = Find<ProgressBar>("QueueProgress");
    view.Filter = item => QueueTools.Matches((Entry)item, search.Text, filter.SelectedIndex);
-   search.TextChanged += delegate { RefreshQueue(); }; filter.SelectionChanged += delegate { RefreshQueue(); };
+   search.TextChanged += delegate { RefreshQueue(true); }; filter.SelectionChanged += delegate { RefreshQueue(true); };
    files.SelectionChanged += delegate { ShowDetail(); UpdateActions(); };
    files.SizeChanged += delegate {
     var columns = ((GridView)files.View).Columns;
-    columns[0].Width = Math.Max(190, files.ActualWidth - 396);
+    double target = Math.Max(190, files.ActualWidth - 396);
+    if (Math.Abs(columns[0].Width - target) > 0.5) columns[0].Width = target;
    };
    mode.SelectionChanged += delegate { UpdateMode(); };
    BindModeSelectors();
-   Find<Button>("FolderButton").Click += delegate {
+   folderButton.Click += delegate {
     using (var dialog = new System.Windows.Forms.FolderBrowserDialog { Description = "选择要扫描的文件夹", ShowNewFolderButton = false })
      if (dialog.ShowDialog(new WindowOwner(new System.Windows.Interop.WindowInteropHelper(window).Handle)) == System.Windows.Forms.DialogResult.OK) Add(new[] { dialog.SelectedPath });
    };
-   Find<Button>("RetryButton").Click += async delegate {
+   retryButton.Click += async delegate {
     if (busy || scanning) return;
-    var retry = entries.Where(e => e.CanRetry).ToList(); foreach (var entry in retry) entry.Retry();
-    filter.SelectedIndex = 0; search.Clear(); RefreshQueue();
-    summary.Text = "已重新加入 " + retry.Count + " 个文件"; await ProcessQueue();
+    int retryCount = 0;
+    for (int i = 0; i < entries.Count; i++) {
+     var entry = entries[i];
+     if (entry.CanRetry) { entry.Retry(); retryCount++; }
+    }
+    filter.SelectedIndex = 0; search.Clear(); RefreshQueue(true);
+    summary.Text = "已重新加入 " + retryCount + " 个文件"; await ProcessQueue();
    };
-   Find<Button>("RemoveButton").Click += delegate { RemoveSelected(); };
-   Find<Button>("ExportButton").Click += delegate { ExportResults(); };
-   Find<Button>("RevealButton").Click += delegate { RevealSelected(); };
+   removeButton.Click += delegate { RemoveSelected(); };
+   exportButton.Click += delegate { ExportResults(); };
+   revealButton.Click += delegate { RevealSelected(); };
    files.MouseDoubleClick += delegate(object sender, MouseButtonEventArgs e) {
     if (ItemsControl.ContainerFromElement(files, e.OriginalSource as DependencyObject) is ListViewItem) RevealSelected();
    };
    files.PreviewKeyDown += delegate(object sender, KeyEventArgs e) { if (e.Key == Key.Delete) { RemoveSelected(); e.Handled = true; } };
    window.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
     if (tutorialOpen) { if (e.Key == Key.Escape) { CloseTutorial(); e.Handled = true; } else if (Keyboard.Modifiers == ModifierKeys.Control) e.Handled = true; return; }
-    if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control && !scanning) { Find<Button>("AddButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
+    if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control && !scanning) { addButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); e.Handled = true; }
     if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); e.Handled = true; }
    };
-   window.Loaded += delegate { AnimateEntrance(); }; InstallMotion(); InstallEmptyStateLayout(); InstallTutorial(); UpdateMode(); RefreshQueue();
-   Find<Button>("AddButton").Click += delegate { var d = new OpenFileDialog { Filter = "Windows 程序 (*.exe;*.dll)|*.exe;*.dll", Multiselect = true }; if (d.ShowDialog(window) == true) Add(d.FileNames); };
+   window.Loaded += delegate { AnimateEntrance(); }; InstallMotion(); InstallEmptyStateLayout(); InstallTutorial(); UpdateMode(); RefreshQueue(false);
+   addButton.Click += delegate { var d = new OpenFileDialog { Filter = "Windows 程序 (*.exe;*.dll)|*.exe;*.dll", Multiselect = true }; if (d.ShowDialog(window) == true) Add(d.FileNames); };
    engineButton.Click += delegate { var d = new OpenFileDialog { Filter = "官方 UPX (upx.exe)|upx.exe" }; if (d.ShowDialog(window) == true) { engine = d.FileName; UpdateEngine(); Save(); } };
    downloadButton.Click += delegate {
     try { engine = EngineDownload.InstallEmbedded(); UpdateEngine(); summary.Text = "内置 UPX 已恢复，可以继续处理文件。"; }
@@ -100,7 +124,7 @@ namespace UpxDrop {
     else await CheckUpdates(true);
    };
    start.Click += async delegate { await ProcessQueue(); }; stop.Click += delegate { if (cancellation != null) cancellation.Cancel(); if (scanCancellation != null) scanCancellation.Cancel(); };
-   Find<Button>("ClearButton").Click += delegate { if (busy || scanning) return; foreach (var entry in entries.Where(e => e.Complete).ToList()) entries.Remove(entry); ShowDetail(); RefreshQueue(); };
+   clearButton.Click += delegate { if (busy || scanning) return; entries.RemoveCompleted(); ShowDetail(); RefreshQueue(false); };
    window.PreviewDragOver += delegate(object sender, DragEventArgs e) { e.Effects = !tutorialOpen && !scanning && !closeRequested && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; if (e.Effects == DragDropEffects.Copy) HighlightDrop(); e.Handled = true; };
    window.DragLeave += delegate { ResetDrop(); };
    window.PreviewDrop += delegate(object sender, DragEventArgs e) { if (!tutorialOpen && e.Data.GetDataPresent(DataFormats.FileDrop)) Add((string[])e.Data.GetData(DataFormats.FileDrop)); ResetDrop(); e.Handled = true; };
@@ -123,9 +147,9 @@ namespace UpxDrop {
     pendingUpdate = await Updater.DownloadLatestAsync(updateCancellation.Token);
     if (pendingUpdate != null) {
      updateButton.Content = "退出并更新";
-     Find<TextBlock>("UpdateStatus").Text = "新版 " + pendingUpdate.Version + " 已就绪，退出后安装。";
-    } else if (manual) Find<TextBlock>("UpdateStatus").Text = "当前已是最新版本。";
-   } catch (Exception ex) { if (!closeRequested) { Find<TextBlock>("UpdateStatus").Text = "更新不可用，当前版本可继续使用。"; if (manual) details.Text = ex.Message; } }
+     updateStatusText.Text = "新版 " + pendingUpdate.Version + " 已就绪，退出后安装。";
+    } else if (manual) updateStatusText.Text = "当前已是最新版本。";
+   } catch (Exception ex) { if (!closeRequested) { updateStatusText.Text = "更新不可用，当前版本可继续使用。"; if (manual) details.Text = ex.Message; } }
    finally { updateChecking = false; updateCancellation.Dispose(); updateCancellation = null; updateButton.IsEnabled = true; TryClose(); }
   }
   void OpenProject() { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.RepositoryUrl) { UseShellExecute = true }); } catch (Exception ex) { details.Text = Updater.RepositoryUrl + Environment.NewLine + ex.Message; } }
@@ -151,40 +175,73 @@ namespace UpxDrop {
    start.Content = packing ? "开始压缩" : "开始解压";
   }
   void UpdateActions() {
-   start.IsEnabled = !busy && !scanning && entries.Any(e => e.Status == "等待中");
+   bool hasWaiting = false, hasRetry = false, hasComplete = false;
+   for (int i = 0; i < entries.Count; i++) {
+    var e = entries[i];
+    if (!hasWaiting && e.Status == "等待中") hasWaiting = true;
+    if (!hasRetry && e.CanRetry) hasRetry = true;
+    if (!hasComplete && e.Complete) hasComplete = true;
+    if (hasWaiting && hasRetry && hasComplete) break;
+   }
+   UpdateActionsFromFlags(hasWaiting, hasRetry, hasComplete);
+  }
+  void UpdateActionsFromFlags(bool hasWaiting, bool hasRetry, bool hasComplete) {
+   bool idle = !busy && !scanning;
+   start.IsEnabled = idle && hasWaiting;
    stop.IsEnabled = busy || scanning;
    UpdateActivityIndicator();
-   Find<Button>("RetryButton").IsEnabled = !busy && !scanning && entries.Any(e => e.CanRetry);
-   Find<Button>("RemoveButton").IsEnabled = !busy && !scanning && files.SelectedItems.Count > 0;
-   Find<Button>("ClearButton").IsEnabled = !busy && !scanning && entries.Any(e => e.Complete);
-   Find<Button>("ExportButton").IsEnabled = !busy && !scanning && entries.Count > 0;
-   Find<Button>("RevealButton").IsEnabled = files.SelectedItem != null;
-   Find<Button>("AddButton").IsEnabled = Find<Button>("FolderButton").IsEnabled = !scanning && !closeRequested;
+   retryButton.IsEnabled = idle && hasRetry;
+   removeButton.IsEnabled = idle && files.SelectedItems.Count > 0;
+   clearButton.IsEnabled = idle && hasComplete;
+   exportButton.IsEnabled = idle && entries.Count > 0;
+   revealButton.IsEnabled = files.SelectedItem != null;
+   addButton.IsEnabled = folderButton.IsEnabled = !scanning && !closeRequested;
   }
-  void RefreshQueue() {
-   view.Refresh();
-   if (!busy && !scanning && entries.Count == 0) {
-    SetProgress(0); Find<TextBlock>("ProgressText").Text = "等待添加文件";
+  void RefreshQueue(bool forceViewRefresh = false) {
+   string searchText = search.Text;
+   int filterIndex = filter.SelectedIndex;
+   bool filterActive = filterIndex != 0 || !string.IsNullOrWhiteSpace(searchText);
+   if (forceViewRefresh || filterActive) view.Refresh();
+   int count = entries.Count;
+   if (!busy && !scanning && count == 0) {
+    SetProgress(0); progressText.Text = "等待添加文件";
    }
-   Find<TextBlock>("QueueCount").Text = entries.Count.ToString();
-   Find<TextBlock>("VisibleCount").Text = "显示 " + view.Cast<Entry>().Count() + " / " + entries.Count;
-   Find<TextBlock>("TotalSize").Text = QueueTools.Size(entries.Sum(e => e.BeforeBytes));
-   long saved = entries.Where(e => e.AfterBytes.HasValue).Sum(e => e.BeforeBytes - e.AfterBytes.Value);
-   Find<TextBlock>("SavedLabel").Text = saved < 0 ? "净增加" : "净节省";
-   Find<TextBlock>("SavedSize").Text = QueueTools.Size(Math.Abs(saved));
-   Find<TextBlock>("DoneCount").Text = entries.Count(e => e.Complete).ToString();
-   Find<TextBlock>("EmptyTitle").Text = entries.Count == 0 ? "还没有文件" : "没有匹配的文件";
-   Find<TextBlock>("EmptyHint").Text = entries.Count == 0 ? "拖入 EXE、DLL 或整个文件夹" : "换个关键词，或选择全部状态";
-   long input = entries.Where(e => e.AfterBytes.HasValue).Sum(e => e.BeforeBytes);
-   long output = entries.Where(e => e.AfterBytes.HasValue).Sum(e => e.AfterBytes.Value);
+   long totalBefore = 0, saved = 0, input = 0, output = 0;
+   int done = 0, visible = 0;
+   bool hasWaiting = false, hasRetry = false, hasComplete = false;
+   for (int i = 0; i < count; i++) {
+    var e = entries[i];
+    totalBefore += e.BeforeBytes;
+    if (e.AfterBytes.HasValue) {
+     long after = e.AfterBytes.Value;
+     input += e.BeforeBytes;
+     output += after;
+     saved += e.BeforeBytes - after;
+    }
+    if (e.Complete) { done++; hasComplete = true; }
+    else if (e.Status == "等待中") hasWaiting = true;
+    else if (e.CanRetry) hasRetry = true;
+    if (!filterActive || QueueTools.Matches(e, searchText, filterIndex)) visible++;
+   }
+   queueCountText.Text = count.ToString();
+   visibleCountText.Text = "显示 " + visible + " / " + count;
+   totalSizeText.Text = QueueTools.Size(totalBefore);
+   savedLabelText.Text = saved < 0 ? "净增加" : "净节省";
+   savedSizeText.Text = QueueTools.Size(Math.Abs(saved));
+   doneCountText.Text = done.ToString();
+   emptyTitleText.Text = count == 0 ? "还没有文件" : "没有匹配的文件";
+   emptyHintText.Text = count == 0 ? "拖入 EXE、DLL 或整个文件夹" : "换个关键词，或选择全部状态";
    UpdateSizeMeters(input, output);
-   var tutorialEntry = Optional<Button>("EmptyTutorialButton"); if (tutorialEntry != null) tutorialEntry.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-   UpdateActions();
+   if (emptyTutorialButton != null) emptyTutorialButton.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+   UpdateActionsFromFlags(hasWaiting, hasRetry, hasComplete);
   }
   void RemoveSelected() {
    if (busy || scanning) return;
-   var selected = files.SelectedItems.Cast<Entry>().ToList(); foreach (var e in selected) entries.Remove(e);
-   ShowDetail(); RefreshQueue(); summary.Text = "已从队列移除 " + selected.Count + " 项，磁盘文件保留。";
+   var targets = new HashSet<Entry>();
+   foreach (Entry e in files.SelectedItems) targets.Add(e);
+   if (targets.Count == 0) return;
+   entries.RemoveBatch(targets);
+   ShowDetail(); RefreshQueue(false); summary.Text = "已从队列移除 " + targets.Count + " 项，磁盘文件保留。";
   }
   void RevealSelected() {
    var entry = files.SelectedItem as Entry; if (entry == null) return;
@@ -206,55 +263,118 @@ namespace UpxDrop {
    summary.Text = "正在扫描文件…"; progress.IsIndeterminate = true;
    int added = 0;
    try {
-    string[] existing = entries.Select(e => e.Path).ToArray(); int capacity = 5000 - entries.Count;
+    var existing = new string[entries.Count];
+    for (int i = 0; i < entries.Count; i++) existing[i] = entries[i].Path;
+    int capacity = 5000 - entries.Count;
     var result = await Task.Run(() => QueueTools.Scan(paths, existing, capacity, scanCancellation.Token));
     scanCancellation.Token.ThrowIfCancellationRequested();
     entries.AddRange(result.Entries); added = result.Entries.Count;
-    if (busy) { batchTotal += added; SetProgress(batchTotal == 0 ? 0 : batchDone * 100.0 / batchTotal); }
-    else { SetProgress(0); Find<TextBlock>("ProgressText").Text = "等待处理 " + entries.Count(e => e.Status == "等待中") + " 项"; }
+    if (busy) {
+     batchTotal += added;
+     SetProgress(batchTotal == 0 ? 0 : batchDone * 100.0 / batchTotal);
+     if (added > 0) SpawnAvailableWorkers();
+    } else {
+     int waiting = 0;
+     for (int i = 0; i < entries.Count; i++) if (entries[i].Status == "等待中") waiting++;
+     SetProgress(0); progressText.Text = "等待处理 " + waiting + " 项";
+    }
     summary.Text = result.LimitReached ? "列表已达 5000 个文件，请分批处理。" : added > 0 ? "已加入 " + added + " 个文件" : "没有新的 EXE / DLL 文件";
     if (result.Unreadable > 0) summary.Text += "，另有 " + result.Unreadable + " 项无法读取";
    } catch (OperationCanceledException) { summary.Text = "已停止扫描。"; }
    catch (Exception ex) { summary.Text = "添加失败：" + ex.Message; }
-   finally { scanning = false; scanCancellation.Dispose(); scanCancellation = null; progress.IsIndeterminate = false; RefreshQueue(); TryClose(); }
+   finally { scanning = false; scanCancellation.Dispose(); scanCancellation = null; progress.IsIndeterminate = false; RefreshQueue(false); TryClose(); }
    if (!closeRequested && auto.IsChecked == true && !busy && added > 0) await ProcessQueue();
   }
   void ShowDetail() { var entry = files.SelectedItem as Entry; details.Text = entry == null ? "选择文件，查看完整路径和处理日志。" : entry.Path + Environment.NewLine + entry.Detail; }
+  Entry ClaimNextWaiting() {
+   if (cancellation == null || cancellation.IsCancellationRequested) return null;
+   for (int i = 0; i < entries.Count; i++) {
+    var entry = entries[i];
+    if (entry.Status == "等待中") {
+     entry.AfterBytes = null;
+     entry.Operation = activeDecompress ? "解压" : "压缩";
+     entry.Refresh();
+     entry.Status = "处理中";
+     return entry;
+    }
+   }
+   return null;
+  }
+  void SpawnAvailableWorkers() {
+   if (activeWorkers == null || cancellation == null || cancellation.IsCancellationRequested) return;
+   while (activeWorkers.Count < maxBatchWorkers) {
+    var first = ClaimNextWaiting();
+    if (first == null) break;
+    activeWorkers.Add(RunWorkerAsync(first));
+   }
+  }
+  async Task RunWorkerAsync(Entry current) {
+   while (current != null) {
+    summary.Text = (activeDecompress ? "正在解压：" : "正在压缩：") + current.Name;
+    RefreshQueue(false);
+    try {
+     var target = current;
+     var runner = activeRunner;
+     var options = activeOptions;
+     bool decompress = activeDecompress;
+     var token = cancellation.Token;
+     var result = await Task.Run(() => runner.ProcessAsync(target.Path, options, decompress, token));
+     target.BeforeBytes = result.Before; target.AfterBytes = result.After; target.Status = result.Status; target.Detail = result.Detail;
+     target.Refresh();
+     if (result.Status == "已跳过") activeSkipped++; else { activeSuccess++; activeSaved += result.Before - result.After; }
+    } catch (OperationCanceledException) {
+     current.Status = "已取消"; current.Detail = "本文件已取消，原文件未修改。";
+    } catch (Exception ex) {
+     if (ex is InvalidOperationException && (ex.Message.Contains("AlreadyPackedException") || ex.Message.Contains("NotCompressibleException"))) { current.Status = "已跳过"; activeSkipped++; }
+     else { current.Status = "失败"; activeFailed++; }
+     current.Detail = ex.Message;
+    }
+    batchDone++;
+    SetProgress(batchTotal == 0 ? 0 : batchDone * 100.0 / batchTotal);
+    progressText.Text = batchDone + " / " + batchTotal;
+    RefreshQueue(false);
+    if (ReferenceEquals(files.SelectedItem, current)) ShowDetail();
+    current = ClaimNextWaiting();
+   }
+  }
   async Task ProcessQueue() {
-   if (busy || scanning || closeRequested || !entries.Any(e => e.Status == "等待中")) return;
+   if (busy || scanning || closeRequested) return;
+   int waiting = 0;
+   for (int i = 0; i < entries.Count; i++) if (entries[i].Status == "等待中") waiting++;
+   if (waiting == 0) return;
    if (!File.Exists(engine)) { summary.Text = "未找到 UPX，请在“UPX 设置”中恢复或选择 upx.exe。"; return; }
    advanced.IsEnabled = false;
    busy = true; cancellation = new CancellationTokenSource(); start.IsEnabled = false; stop.IsEnabled = true; preset.IsEnabled = mode.IsEnabled = engineButton.IsEnabled = downloadButton.IsEnabled = false;
-   bool decompress = mode.SelectedIndex == 1; string level = preset.SelectedIndex == 2 ? "best" : preset.SelectedIndex == 1 ? "fast" : "balanced";
-   var options = new PackOptions { Preset = level, Backup = backup.IsChecked == true, AllMethods = allMethods.IsChecked == true, CompressExports = exports.IsChecked == true, StripRelocs = relocs.IsChecked == true, Force = force.IsChecked == true, Overlay = overlay.SelectedIndex == 1 ? "strip" : overlay.SelectedIndex == 2 ? "skip" : "copy", CompressIcons = icons.SelectedIndex };
-   int success = 0, failed = 0, skipped = 0; long saved = 0;
-   Find<TextBlock>("ProgressText").Text = "正在准备…";
-   batchDone = 0; batchTotal = entries.Count(e => e.Status == "等待中"); SetProgress(0); UpdateMode(); UpdateActions();
+   activeDecompress = mode.SelectedIndex == 1;
+   string level = preset.SelectedIndex == 2 ? "best" : preset.SelectedIndex == 1 ? "fast" : "balanced";
+   activeOptions = new PackOptions { Preset = level, Backup = backup.IsChecked == true, AllMethods = allMethods.IsChecked == true, CompressExports = exports.IsChecked == true, StripRelocs = relocs.IsChecked == true, Force = force.IsChecked == true, Overlay = overlay.SelectedIndex == 1 ? "strip" : overlay.SelectedIndex == 2 ? "skip" : "copy", CompressIcons = icons.SelectedIndex };
+   activeRunner = new UpxRunner(engine);
+   activeSuccess = activeFailed = activeSkipped = 0; activeSaved = 0;
+   maxBatchWorkers = Math.Max(1, Math.Min(Environment.ProcessorCount, 8));
+   activeWorkers = new List<Task>(maxBatchWorkers);
+   progressText.Text = "正在准备…";
+   batchDone = 0; batchTotal = waiting; SetProgress(0); UpdateMode(); UpdateActions();
    try {
-    while (!cancellation.IsCancellationRequested) {
-     Entry entry = entries.FirstOrDefault(e => e.Status == "等待中"); if (entry == null) break;
-     entry.AfterBytes = null; entry.Operation = decompress ? "解压" : "压缩"; entry.Refresh(); entry.Status = "处理中"; RefreshQueue(); summary.Text = (decompress ? "正在解压：" : "正在压缩：") + entry.Name;
-     try {
-      var result = await Task.Run(() => new UpxRunner(engine).ProcessAsync(entry.Path, options, decompress, cancellation.Token));
-      entry.BeforeBytes = result.Before; entry.AfterBytes = result.After; entry.Status = result.Status; entry.Detail = result.Detail;
-      entry.Refresh();
-      if (result.Status == "已跳过") skipped++; else { success++; saved += result.Before - result.After; }
-     } catch (OperationCanceledException) { entry.Status = "已取消"; entry.Detail = "本文件已取消，原文件未修改。"; }
-     catch (Exception ex) {
-      if (ex is InvalidOperationException && (ex.Message.Contains("AlreadyPackedException") || ex.Message.Contains("NotCompressibleException"))) { entry.Status = "已跳过"; skipped++; }
-      else { entry.Status = "失败"; failed++; }
-      entry.Detail = ex.Message;
-     }
-     batchDone++; SetProgress(batchTotal == 0 ? 0 : batchDone * 100.0 / batchTotal);
-     Find<TextBlock>("ProgressText").Text = batchDone + " / " + batchTotal;
-     RefreshQueue(); ShowDetail();
+    SpawnAvailableWorkers();
+    while (activeWorkers.Count > 0) {
+     var finished = await Task.WhenAny(activeWorkers);
+     activeWorkers.Remove(finished);
+     await finished;
+     if (!cancellation.IsCancellationRequested) SpawnAvailableWorkers();
     }
     bool cancelled = cancellation.IsCancellationRequested;
-    if (cancelled) foreach (var entry in entries.Where(e => e.Status == "等待中")) { entry.Status = "已取消"; entry.Detail = "尚未处理，点击“重试未完成”即可继续。"; }
-    summary.Text = string.Format("{0} · 成功 {1} / 跳过 {2} / 失败 {3}{4}", cancelled ? "已停止" : "处理完成", success, skipped, failed, saved > 0 ? " · 节省 " + QueueTools.Size(saved) : "");
+    if (cancelled) {
+     for (int i = 0; i < entries.Count; i++) {
+      var entry = entries[i];
+      if (entry.Status == "等待中") { entry.Status = "已取消"; entry.Detail = "尚未处理，点击“重试未完成”即可继续。"; }
+     }
+    }
+    summary.Text = string.Format("{0} · 成功 {1} / 跳过 {2} / 失败 {3}{4}", cancelled ? "已停止" : "处理完成", activeSuccess, activeSkipped, activeFailed, activeSaved > 0 ? " · 节省 " + QueueTools.Size(activeSaved) : "");
+    ShowDetail();
    } finally {
+    activeWorkers = null; activeRunner = null; activeOptions = null;
     advanced.IsEnabled = true;
-    busy = false; cancellation.Dispose(); cancellation = null; start.IsEnabled = true; stop.IsEnabled = false; preset.IsEnabled = mode.IsEnabled = engineButton.IsEnabled = downloadButton.IsEnabled = true; UpdateMode(); RefreshQueue(); Save(); TryClose();
+    busy = false; cancellation.Dispose(); cancellation = null; start.IsEnabled = true; stop.IsEnabled = false; preset.IsEnabled = mode.IsEnabled = engineButton.IsEnabled = downloadButton.IsEnabled = true; UpdateMode(); RefreshQueue(false); Save(); TryClose();
    }
   }
  }

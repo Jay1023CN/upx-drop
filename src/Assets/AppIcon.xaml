@@ -1,12 +1,59 @@
 <DrawingImage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
  <DrawingImage.Drawing>
   <DrawingGroup>
+   <!-- Apple macOS Ceramic Silver Squircle Base -->
    <GeometryDrawing>
-    <GeometryDrawing.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2563EB" Offset="0"/><GradientStop Color="#4F46E5" Offset="1"/></LinearGradientBrush></GeometryDrawing.Brush>
-    <GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,64,64" RadiusX="14" RadiusY="14"/></GeometryDrawing.Geometry>
+    <GeometryDrawing.Brush>
+     <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+      <GradientStop Color="#FFFFFF" Offset="0"/>
+      <GradientStop Color="#F3F4F8" Offset="0.62"/>
+      <GradientStop Color="#E5E7EE" Offset="1"/>
+     </LinearGradientBrush>
+    </GeometryDrawing.Brush>
+    <GeometryDrawing.Geometry>
+     <RectangleGeometry Rect="1.5,1.5,61,61" RadiusX="15" RadiusY="15"/>
+    </GeometryDrawing.Geometry>
    </GeometryDrawing>
-   <GeometryDrawing Geometry="M 20,18 L 32,28 L 44,18 M 20,46 L 32,36 L 44,46">
-    <GeometryDrawing.Pen><Pen Brush="White" Thickness="5" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+   <!-- Subtle Cupertino aluminum rim -->
+   <GeometryDrawing>
+    <GeometryDrawing.Pen>
+     <Pen Thickness="1.2">
+      <Pen.Brush>
+       <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+        <GradientStop Color="#E2E4EB" Offset="0"/>
+        <GradientStop Color="#C9CDD8" Offset="1"/>
+       </LinearGradientBrush>
+      </Pen.Brush>
+     </Pen>
+    </GeometryDrawing.Pen>
+    <GeometryDrawing.Geometry>
+     <RectangleGeometry Rect="1.5,1.5,61,61" RadiusX="15" RadiusY="15"/>
+    </GeometryDrawing.Geometry>
+   </GeometryDrawing>
+   <!-- Apple Blue compression core capsule -->
+   <GeometryDrawing>
+    <GeometryDrawing.Brush>
+     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#1A8CFF" Offset="0"/>
+      <GradientStop Color="#0066E6" Offset="1"/>
+     </LinearGradientBrush>
+    </GeometryDrawing.Brush>
+    <GeometryDrawing.Geometry>
+     <RectangleGeometry Rect="16,29.5,32,5" RadiusX="2.5" RadiusY="2.5"/>
+    </GeometryDrawing.Geometry>
+   </GeometryDrawing>
+   <!-- Precision opposing chevrons in Apple System Blue -->
+   <GeometryDrawing Geometry="M 22,15 L 32,24.5 L 42,15 M 22,49 L 32,39.5 L 42,49">
+    <GeometryDrawing.Pen>
+     <Pen Thickness="4.4" StartLineCap="Round" EndLineCap="Round" LineJoin="Round">
+      <Pen.Brush>
+       <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+        <GradientStop Color="#1488FF" Offset="0"/>
+        <GradientStop Color="#0066E6" Offset="1"/>
+       </LinearGradientBrush>
+      </Pen.Brush>
+     </Pen>
+    </GeometryDrawing.Pen>
    </GeometryDrawing>
   </DrawingGroup>
  </DrawingImage.Drawing>

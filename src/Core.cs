@@ -27,9 +27,37 @@ namespace UpxDrop {
  }
  public sealed class PackResult { public string Status, Detail; public long Before, After; }
  public sealed class UpxRunner {
+  static readonly string SelfLocation = GetSelfLocation();
   readonly string engine;
   public UpxRunner(string enginePath) { engine = Path.GetFullPath(enginePath); }
-  static string Hash(Stream stream) { stream.Position = 0; using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)); }
+  static string GetSelfLocation() {
+   var asm = System.Reflection.Assembly.GetEntryAssembly();
+   return asm != null ? asm.Location : null;
+  }
+  static byte[] HashBytes(Stream stream) {
+   stream.Position = 0;
+   using (var sha = SHA256.Create()) return sha.ComputeHash(stream);
+  }
+  static byte[] CopyAndHash(FileStream source, string destination) {
+   source.Position = 0;
+   byte[] buffer = new byte[262144];
+   using (var sha = SHA256.Create())
+   using (var copy = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 262144, FileOptions.SequentialScan)) {
+    if (source.Length > 0) copy.SetLength(source.Length);
+    int read;
+    while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {
+     sha.TransformBlock(buffer, 0, read, null, 0);
+     copy.Write(buffer, 0, read);
+    }
+    sha.TransformFinalBlock(buffer, 0, 0);
+    return sha.Hash;
+   }
+  }
+  static bool BytesEqual(byte[] a, byte[] b) {
+   if (a == null || b == null || a.Length != b.Length) return false;
+   for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+   return true;
+  }
   public static bool IsSignedPE(Stream stream) {
    using (var r = new BinaryReader(stream, Encoding.UTF8, true)) {
     if (stream.Length < 64 || r.ReadUInt16() != 0x5a4d) throw new InvalidDataException("不是有效的 Windows PE 文件。");
@@ -57,14 +85,23 @@ namespace UpxDrop {
     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(path)
    };
    info.EnvironmentVariables.Remove("UPX");
-   using (var process = Process.Start(info)) {
-    var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync(); var watch = Stopwatch.StartNew();
-    while (!process.HasExited) {
-     if (token.IsCancellationRequested || watch.Elapsed.TotalMinutes > 15) {
-      try { process.Kill(); } catch (InvalidOperationException) { }
-      process.WaitForExit(); token.ThrowIfCancellationRequested(); throw new TimeoutException("UPX 超时 15 分钟，原文件未修改。");
-     }
-     await Task.Delay(80).ConfigureAwait(false);
+   using (var process = new Process { StartInfo = info, EnableRaisingEvents = true }) {
+    var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    process.Exited += delegate { exited.TrySetResult(true); };
+    process.Start();
+    var stdout = process.StandardOutput.ReadToEndAsync();
+    var stderr = process.StandardError.ReadToEndAsync();
+    if (process.HasExited) exited.TrySetResult(true);
+    using (var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
+    using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(token, timeoutCts.Token))
+    using (linkedCts.Token.Register(delegate {
+     try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+     exited.TrySetResult(false);
+    })) {
+     await exited.Task.ConfigureAwait(false);
+     if (!process.HasExited) process.WaitForExit();
+     if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+     if (timeoutCts.IsCancellationRequested) throw new TimeoutException("UPX 超时 15 分钟，原文件未修改。");
     }
     string output = (await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false));
     token.ThrowIfCancellationRequested();
@@ -78,27 +115,31 @@ namespace UpxDrop {
   public async Task<PackResult> ProcessAsync(string file, PackOptions options, bool decompress, CancellationToken token) {
    if (options == null) throw new ArgumentNullException("options");
    string arguments = options.Arguments(decompress);
-   string path = Path.GetFullPath(file); string ext = Path.GetExtension(path).ToLowerInvariant();
-   if (ext != ".exe" && ext != ".dll") throw new InvalidDataException("仅支持 EXE 和 DLL。");
+   string path = Path.GetFullPath(file);
+   if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidDataException("仅支持 EXE 和 DLL。");
+   string ext = Path.GetExtension(path).ToLowerInvariant();
    if (!File.Exists(engine)) throw new FileNotFoundException("未找到官方 UPX 引擎。", engine);
-   if (string.Equals(path, engine, StringComparison.OrdinalIgnoreCase) || string.Equals(path, System.Reflection.Assembly.GetEntryAssembly().Location, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("不能处理正在使用的工具或 UPX 引擎。");
-   if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0) throw new InvalidOperationException("跳过只读文件或符号链接。");
+   if (string.Equals(path, engine, StringComparison.OrdinalIgnoreCase) || (SelfLocation != null && string.Equals(path, SelfLocation, StringComparison.OrdinalIgnoreCase)))
+    throw new InvalidOperationException("不能处理正在使用的工具或 UPX 引擎。");
+   if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
+    throw new InvalidOperationException("跳过只读文件或符号链接。");
    string temp = Path.Combine(Path.GetDirectoryName(path), ".upxdrop-" + Guid.NewGuid().ToString("N") + ext);
-   var result = new PackResult(); string originalHash;
+   var result = new PackResult(); byte[] originalHash;
    try {
     token.ThrowIfCancellationRequested();
-    using (var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+    using (var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 262144, FileOptions.SequentialScan)) {
      result.Before = original.Length;
      if (IsSignedPE(original)) { result.Status = "已跳过"; result.Detail = "文件含有数字签名，压缩会破坏签名。"; result.After = result.Before; return result; }
-     originalHash = Hash(original); original.Position = 0;
-     using (var copy = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) original.CopyTo(copy);
+     originalHash = CopyAndHash(original, temp);
     }
     result.Detail = await Run(arguments, temp, token).ConfigureAwait(false);
     if (!decompress) await Run("-t", temp, token).ConfigureAwait(false);
     result.After = new FileInfo(temp).Length;
     if (!decompress && result.After >= result.Before) { result.Status = "已跳过"; result.Detail = "压缩后没有变小，保留原文件。"; result.After = result.Before; return result; }
-    using (var current = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) {
-     if (Hash(current) != originalHash) throw new IOException("处理期间原文件已被修改，取消替换。");
+    using (var current = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 131072, FileOptions.SequentialScan)) {
+     if (current.Length != result.Before || !BytesEqual(HashBytes(current), originalHash))
+      throw new IOException("处理期间原文件已被修改，取消替换。");
      token.ThrowIfCancellationRequested();
      string backup = options.Backup ? path + ".upxdrop-" + Guid.NewGuid().ToString("N") + ".bak" : null;
      File.Replace(temp, path, backup);

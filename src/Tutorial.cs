@@ -61,7 +61,7 @@ namespace UpxDrop {
    Find<StackPanel>("TutorialPresets").Visibility = tutorialStep == 1 ? Visibility.Visible : Visibility.Collapsed;
    Find<Button>("TutorialBack").IsEnabled = tutorialStep > 0;
    Find<Button>("TutorialNext").Content = tutorialStep == 2 ? "开始使用" : "下一步";
-   for (int i = 0; i < 3; i++) Find<Border>("TutorialDot" + i).Background = new SolidColorBrush(i <= tutorialStep ? Color.FromRgb(37, 99, 235) : Color.FromRgb(226, 232, 240));
+   for (int i = 0; i < 3; i++) Find<Border>("TutorialDot" + i).Background = new SolidColorBrush(i <= tutorialStep ? Color.FromRgb(0, 122, 255) : Color.FromRgb(229, 229, 234));
    var bar = Find<ProgressBar>("TutorialProgress"); bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null); bar.Value = tutorialStep == 2 ? 100 : 0;
    bar.Visibility = tutorialStep == 0 ? Visibility.Hidden : Visibility.Visible;
    var file = Find<Border>("TutorialFile"); file.BeginAnimation(UIElement.OpacityProperty, null); file.Opacity = tutorialStep == 0 ? 0.55 : 1;
