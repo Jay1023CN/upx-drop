@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/Assets/AppIcon.png" width="72" height="72" alt="UPX Drop 图标">
+<img src="docs/images/banner.svg" width="100%" alt="UPX Drop：Windows EXE / DLL 批量压缩与解压，一个 EXE，拖入文件就能用，内嵌官方 UPX 5.2.1">
 
 # UPX Drop
 
