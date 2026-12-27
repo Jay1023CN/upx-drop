@@ -16,6 +16,12 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Real engine test compilation failed.' }
 & "$root\work\RealEngineTests.exe" "$root\work\NativeFixture.exe"
 if ($LASTEXITCODE -ne 0) { throw 'Real Windows UPX integration tests failed.' }
+$cli = "$root\dist\UpxDrop\UpxDrop-cli.exe"
+if (!(Test-Path -LiteralPath $cli)) { & "$root\build.ps1" }
+& $compiler /nologo /target:exe /codepage:65001 /utf8output "/out:$root\work\HeadlessTests.exe" /reference:System.Web.Extensions.dll "$root\tests\HeadlessTests.cs"
+if ($LASTEXITCODE -ne 0) { throw 'Headless test compilation failed.' }
+& "$root\work\HeadlessTests.exe" $cli "$root\work\NativeFixture.exe"
+if ($LASTEXITCODE -ne 0) { throw 'Real CLI/MCP integration tests failed.' }
 } catch {
  $message = ($_.ToString() + "`n" + $_.ScriptStackTrace).Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
  Write-Output "::error::$message"

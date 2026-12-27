@@ -118,6 +118,63 @@ UPX Drop 用来缩小 Windows EXE 和 DLL 文件的体积，把 UPX 命令行做
 
 </details>
 
+## 命令行与 AI / MCP（可选）
+
+额外提供独立的 `UpxDrop-cli.exe`，适合构建脚本与支持 MCP 的 AI 客户端。仍内置同一官方 UPX 引擎，不需要 Python、Node.js、SDK 或后台服务；只使用 Windows 自带的 .NET Framework 4.8。日常图形界面用户仍只需原来的 `UpxDrop.exe`。
+
+### CLI：结构化 JSON
+
+下载 [UpxDrop-cli.exe](https://github.com/Jay1023CN/upx-drop/releases/latest/download/UpxDrop-cli.exe) 与对应的 [SHA-256](https://github.com/Jay1023CN/upx-drop/releases/latest/download/UpxDrop-cli.exe.sha256)。先创建专用于处理发布产物的目录，例如 `D:\ReleaseWork`，将需要处理的文件放入其中。
+
+```powershell
+.\UpxDrop-cli.exe version
+.\UpxDrop-cli.exe help
+.\UpxDrop-cli.exe inspect --root "D:\ReleaseWork" --input "My App.exe"
+.\UpxDrop-cli.exe plan --root "D:\ReleaseWork" --operation compress --input "My App.exe" --output "My App-small.exe"
+.\UpxDrop-cli.exe compress --root "D:\ReleaseWork" --input "My App.exe" --output "My App-small.exe" --preset balanced
+.\UpxDrop-cli.exe decompress --root "D:\ReleaseWork" --input "My App-small.exe" --output "My App-restored.exe"
+```
+
+`inspect` 只返回 PE 格式、字节数及证书表存在情况（不验证数字签名有效性）；`plan` 检查参数和输出路径，不创建文件，也不猜测压缩率；`compress` / `decompress` 只创建明确指定的新文件，保留原文件。压缩可用 `fast`、`balanced`（默认）和 `best` 三种预设，解压不接受预设。`license` 输出完整开源许可文本。
+
+标准输出为单行 UTF-8 JSON，可由脚本直接解析。退出码：`0` 成功；`1` 文件/引擎处理失败；`2` 参数、路径或文件格式不合法；`3` 跳过（例如签名文件或压缩没有变小，未创建输出文件）；`130` 取消。处理成功后可读取 `outputCreated`、`inputBytes`、`outputBytes`、`savedBytes` 和 `status`，不要仅依赖日志文字判断。
+
+### 本地 MCP
+
+AI 客户端启动可执行文件作为 stdio MCP server 无需本地端口、HTTP 服务、API Key 或账号。以下为支持 `mcpServers` JSON 配置的客户端示例，请替换实际路径，重启或刷新客户端：
+
+```json
+{
+  "mcpServers": {
+    "upx-drop": {
+      "command": "C:\\Tools\\UpxDrop-cli.exe",
+      "args": ["mcp", "--root", "D:\\ReleaseWork"]
+    }
+  }
+}
+```
+
+本机 Windows 上运行的 Codex CLI / IDE 扩展可按其 [配置参考](https://developers.openai.com/codex/config-reference/) 在 `~/.codex/config.toml` 中设置 stdio 命令及参数：
+
+```toml
+[mcp_servers.upx-drop]
+command = 'C:\Tools\UpxDrop-cli.exe'
+args = ['mcp', '--root', 'D:\ReleaseWork']
+```
+
+仅支持本机 Windows 执行环境，不是远程 ChatGPT HTTP 插件。服务器支持 [2025-11-25 及较早的初始化协议](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)（2024-11-05、2025-03-26、2025-06-18、2025-11-25），也支持 [2026-07-28 发现及无状态协议](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)。只声明 tools 能力。
+
+| MCP 工具 | 参数 | 行为 |
+| :--- | :--- | :--- |
+| `upx_inspect` | `input` | 只读 PE 基本信息 |
+| `upx_plan` | `input`, `output`, `operation`, 可选 `preset`（仅压缩） | 只读检查操作是否合法 |
+| `upx_compress` | `input`, `output`, 可选 `preset` | 创建独立压缩输出 |
+| `upx_decompress` | `input`, `output` | 创建独立解压输出 |
+
+可让 AI 先检查 `My App.exe`、计划压缩为一个新文件、经你确认后执行。建议客户端启用写操作确认。工具一次只处理明确指定的一份文件；大任务由你的构建脚本或客户端组织，不自动遍历文件夹。
+
+**权限边界**：`--root` 为必填的本地专用目录，拒绝磁盘根目录、UNC、设备路径、备用数据流、目录穿越及符号链接/目录联接；输入仍须为有效 PE `.exe` / `.dll`（每份输入最大 512 MiB），输出须为同扩展名且尚不存在的路径。没有强制压缩、去签名、移除重定位、任意命令行执行能力。不会执行用户输入的 EXE/DLL，也不主动上传任何文件。元数据及工具结果可能由你的 AI 客户端传给其模型服务，请仅授权你愿意处理的目录。该路径限制不等同于操作系统沙盒；应使用可信、非共享且不会被不可信进程同时改动的工作目录。取消/失败清理临时副本，正式输出是一次不覆盖现有文件的移动操作。
+
 ## Windows 构建、测试和发布
 
 无需 Node.js、Python、SDK 或 NuGet 包。使用 Windows 自带的 .NET Framework 4.8 编译器和 Windows PowerShell：
@@ -127,11 +184,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 powershell -ExecutionPolicy Bypass -File .\package.ps1
 ```
 
-构建脚本在需要时从 UPX 官方 Release 下载固定版本，并验证仓库固定的 SHA-256。应用输出：`dist/UpxDrop/UpxDrop.exe`。打包输出：
+构建脚本在需要时从 UPX 官方 Release 下载固定版本，并验证仓库固定的 SHA-256。应用输出：`dist/UpxDrop/UpxDrop.exe` 和可选的 `dist/UpxDrop/UpxDrop-cli.exe`。打包输出：
 
-- `outputs/UpxDrop.exe`：唯一需要分发给最终用户的程序。
+- `outputs/UpxDrop.exe`：图形界面用户唯一需要下载的程序。
 - `outputs/UpxDrop.exe.sha256`：自动更新校验附件。
-- `outputs/UpxDrop-1.4.1-source.zip`：应用完整源码、构建脚本和 UPX 对应完整源码归档；与 EXE 在同一 Release 发布，运行程序不依赖它。
+- `outputs/UpxDrop-cli.exe` 与 `outputs/UpxDrop-cli.exe.sha256`：可选 CLI/MCP 工具及校验附件；不影响 GUI 自动更新。
+- `outputs/UpxDrop-1.5.0-source.zip`：应用完整源码、构建脚本和 UPX 对应完整源码归档；与 EXE 在同一 Release 发布，运行程序不依赖它。
 
 现有核心测试使用本地 fixture 子进程，覆盖备份、取消、原文件保护、签名检测和选项传递，不等同于真实 UPX 对所有软件的兼容性验证。另有更新元数据/完整性测试、内嵌引擎释放与缓存修复测试、两种窗口大小的 XAML 渲染检查，以及隔离目录只放一个 EXE 的离线启动检查。Windows 更新测试使用独立的旧/新 EXE fixture，验证退出后替换与重启、含中文/空格/单引号的路径，以及新 EXE 无法启动时还原旧程序。压缩文件备份默认关闭；自更新回滚仅在更新安装期间临时保留旧程序，两者相互独立。
 
@@ -139,7 +197,7 @@ powershell -ExecutionPolicy Bypass -File .\package.ps1
 
 Windows CI 会运行上述真实引擎检查、构建、测试和上传 EXE、校验文件、源码包及界面截图。发布新版本时，同时修改 `src/Updater.cs` 的 `CurrentVersion` 和 `src/AssemblyInfo.cs` 的版本，然后推送匹配的版本标签（例如 `v1.2.0`）；CI 通过后自动创建正式 GitHub Release。普通分支推送仅生成构建产物，不发布版本。
 
-新增队列测试覆盖扫描去重、容量限制、取消、搜索和 CSV 转义；WPF 交互测试覆盖重试、筛选、移除、模式切换、处理中追加文件与取消扫描。新增交互测试使用隔离的设置目录，不覆盖日常配置。
+新增队列测试覆盖扫描去重、容量限制、取消、搜索和 CSV 转义；WPF 交互测试覆盖重试、筛选、移除、模式切换、处理中追加文件与取消扫描、进度与过滤批量刷新。MCP 协议测试覆盖初始化、发现、工具调用、错误、取消与请求限制；原生验证还通过真实 CLI 和 stdio MCP 处理良性 fixture（新输出、原文件保护、Unicode 和路径权限）。新增交互测试使用隔离的设置目录，不覆盖日常配置。
 
 界面接入约定见 [UI-INTEGRATION.md](docs/UI-INTEGRATION.md)。
 

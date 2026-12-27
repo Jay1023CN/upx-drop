@@ -4,6 +4,8 @@ $root = $PSScriptRoot
 & "$root\build.ps1"
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo("$root\dist\UpxDrop\UpxDrop.exe").FileVersion
 $version = ([Version]$version).ToString(3)
+$cliVersion = ([Version]([Diagnostics.FileVersionInfo]::GetVersionInfo("$root\dist\UpxDrop\UpxDrop-cli.exe").FileVersion)).ToString(3)
+if ($cliVersion -ne $version) { throw "CLI and GUI versions must match." }
 $releaseNotes = Join-Path $root ("docs\RELEASE-$version.md")
 if (!(Test-Path -LiteralPath $releaseNotes)) { throw "Missing release notes: $releaseNotes" }
 $officialSource = "$root\tools\upx-5.2.1-src.tar.xz"
@@ -11,9 +13,12 @@ if (!(Test-Path -LiteralPath $officialSource)) { & "$root\download-upx.ps1" }
 if ((Get-FileHash -LiteralPath $officialSource -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a7d457be4ef942e46844ee8f301206b111394cbcbde3599747a6904c54ff116b') { throw 'UPX source archive SHA-256 mismatch.' }
 New-Item -ItemType Directory -Force "$root\outputs" | Out-Null
 Copy-Item -LiteralPath "$root\dist\UpxDrop\UpxDrop.exe" -Destination "$root\outputs\UpxDrop.exe" -Force
+Copy-Item -LiteralPath "$root\dist\UpxDrop\UpxDrop-cli.exe" -Destination "$root\outputs\UpxDrop-cli.exe" -Force
 Copy-Item -LiteralPath $releaseNotes -Destination "$root\outputs\RELEASE_NOTES.md" -Force
 $hash = (Get-FileHash -LiteralPath "$root\outputs\UpxDrop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$root\outputs\UpxDrop.exe.sha256", "$hash  UpxDrop.exe`n", [Text.Encoding]::ASCII)
+$cliHash = (Get-FileHash -LiteralPath "$root\outputs\UpxDrop-cli.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText("$root\outputs\UpxDrop-cli.exe.sha256", "$cliHash  UpxDrop-cli.exe`n", [Text.Encoding]::ASCII)
 $source = Join-Path $root ('work\source-' + [guid]::NewGuid().ToString('N'))
 try {
  New-Item -ItemType Directory -Force $source, "$source\tools" | Out-Null
@@ -28,4 +33,4 @@ try {
  if (!$resolvedSource.StartsWith($workRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Source staging path is outside work directory.' }
  if (Test-Path -LiteralPath $resolvedSource) { Remove-Item -LiteralPath $resolvedSource -Recurse -Force }
 }
-Write-Host "Single-file app: outputs/UpxDrop.exe; publish its checksum and corresponding source archive with each Release."
+Write-Host "Single-file GUI and optional CLI: outputs/UpxDrop.exe and outputs/UpxDrop-cli.exe; publish each checksum and the corresponding source archive."

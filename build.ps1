@@ -14,6 +14,11 @@ $references = @('System.dll','System.Windows.Forms.dll','System.Drawing.dll','Sy
 $resources = @("/resource:$root\src\Assets\AppIcon.xaml,AppIcon.xaml", "/resource:$root\src\MainWindow.xaml,MainWindow.xaml", "/resource:$archive,upx.zip", "/resource:$root\LICENSE,LICENSE", "/resource:$root\THIRD_PARTY_NOTICES.md,THIRD_PARTY_NOTICES.md", "/resource:$root\tools\UPX-LICENSE,UPX-LICENSE")
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @resources @references "$root\src\Queue.cs" "$root\src\App.cs" "$root\src\Appearance.cs" "$root\src\Tutorial.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+# The console companion leaves the existing single-file GUI distribution unchanged.
+$cliResources = @("/resource:$archive,upx.zip", "/resource:$root\LICENSE,LICENSE", "/resource:$root\THIRD_PARTY_NOTICES.md,THIRD_PARTY_NOTICES.md", "/resource:$root\tools\UPX-LICENSE,UPX-LICENSE")
+$cliRefs = @('System.dll','System.Core.dll','System.Web.Extensions.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
+& $compiler /nologo /target:exe /main:UpxDrop.Cli /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop-cli.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @cliResources @cliRefs "$root\src\Cli.cs" "$root\src\LocalOperations.cs" "$root\src\McpServer.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
+if ($LASTEXITCODE -ne 0) { throw 'CLI build failed.' }
 if ($Test) {
  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\QueueTests.exe" "$root\src\Queue.cs" "$root\tests\QueueTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'Queue test compilation failed.' }
@@ -27,6 +32,10 @@ if ($Test) {
  if ($LASTEXITCODE -ne 0) { throw 'Updater test compilation failed.' }
  & "$root\work\UpdaterTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed.' }
+ & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\McpProtocolTests.exe" /reference:System.Web.Extensions.dll "$root\src\McpServer.cs" "$root\tests\McpProtocolTests.cs"
+ if ($LASTEXITCODE -ne 0) { throw 'MCP protocol test compilation failed.' }
+ & "$root\work\McpProtocolTests.exe"
+ if ($LASTEXITCODE -ne 0) { throw 'MCP protocol tests failed.' }
  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\EngineTests.exe" @references "/resource:$archive,upx.zip" "$root\src\EngineDownload.cs" "$root\tests\EngineTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'Engine test compilation failed.' }
  & "$root\work\EngineTests.exe"
@@ -48,4 +57,4 @@ if ($Test) {
  & "$root\work\UiSmoke.exe" "$root\src\MainWindow.xaml" "$root\work\preview.png" "$output\UpxDrop.exe"
  if ($LASTEXITCODE -ne 0) { throw 'UI smoke test failed.' }
 }
-Write-Host "Built single executable: $output\UpxDrop.exe"
+Write-Host "Built GUI and optional console companion: $output\UpxDrop.exe, $output\UpxDrop-cli.exe"

@@ -19,6 +19,7 @@ namespace UpxDrop {
   TextBlock queueCountText, visibleCountText, totalSizeText, savedLabelText, savedSizeText, doneCountText, emptyTitleText, emptyHintText, progressText, updateStatusText;
   Button start, stop, engineButton, downloadButton, updateButton, retryButton, removeButton, clearButton, exportButton, revealButton, addButton, folderButton, emptyTutorialButton;
   ICollectionView view; TextBox search; ComboBox filter; ProgressBar progress;
+  System.Windows.Threading.DispatcherTimer batchRefreshTimer;
   CancellationTokenSource scanCancellation; bool scanning; int batchDone, batchTotal;
   ComboBox preset, mode, overlay, icons; CheckBox auto, backup, allMethods, exports, relocs, force, autoUpdate; FrameworkElement advanced;
   EntryCollection entries = new EntryCollection();
@@ -197,7 +198,17 @@ namespace UpxDrop {
    revealButton.IsEnabled = files.SelectedItem != null;
    addButton.IsEnabled = folderButton.IsEnabled = !scanning && !closeRequested;
   }
+  // Worker notifications remain immediate; only the full aggregate/filter scan is coalesced.
+  // Direct refreshes (search/filter/import/retry/finalization) always flush pending work.
+  void RequestBatchQueueRefresh() {
+   if (batchRefreshTimer == null) {
+    batchRefreshTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
+    batchRefreshTimer.Tick += delegate { RefreshQueue(false); };
+   }
+   if (!batchRefreshTimer.IsEnabled) batchRefreshTimer.Start();
+  }
   void RefreshQueue(bool forceViewRefresh = false) {
+   if (batchRefreshTimer != null) batchRefreshTimer.Stop();
    string searchText = search.Text;
    int filterIndex = filter.SelectedIndex;
    bool filterActive = filterIndex != 0 || !string.IsNullOrWhiteSpace(searchText);
@@ -307,7 +318,7 @@ namespace UpxDrop {
   async Task RunWorkerAsync(Entry current) {
    while (current != null) {
     summary.Text = (activeDecompress ? "正在解压：" : "正在压缩：") + current.Name;
-    RefreshQueue(false);
+    RequestBatchQueueRefresh();
     try {
      var target = current;
      var runner = activeRunner;
@@ -328,7 +339,7 @@ namespace UpxDrop {
     batchDone++;
     SetProgress(batchTotal == 0 ? 0 : batchDone * 100.0 / batchTotal);
     progressText.Text = batchDone + " / " + batchTotal;
-    RefreshQueue(false);
+    RequestBatchQueueRefresh();
     if (ReferenceEquals(files.SelectedItem, current)) ShowDetail();
     current = ClaimNextWaiting();
    }

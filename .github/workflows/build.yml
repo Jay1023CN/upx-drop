@@ -38,6 +38,8 @@ jobs:
           path: |
             outputs/UpxDrop.exe
             outputs/UpxDrop.exe.sha256
+            outputs/UpxDrop-cli.exe
+            outputs/UpxDrop-cli.exe.sha256
             outputs/RELEASE_NOTES.md
             outputs/*-source.zip
             work/preview*.png
@@ -60,5 +62,7 @@ jobs:
           files: |
             release-files/outputs/UpxDrop.exe
             release-files/outputs/UpxDrop.exe.sha256
+            release-files/outputs/UpxDrop-cli.exe
+            release-files/outputs/UpxDrop-cli.exe.sha256
             release-files/outputs/*-source.zip
           fail_on_unmatched_files: true

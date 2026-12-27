@@ -86,6 +86,30 @@ class UiFlowTests {
   var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
   using (var output = File.Create(path)) encoder.Save(output);
  }
+ static void CheckBatchRefresh(Program p, string root) {
+  var entries = Field<EntryCollection>(p, "entries");
+  var a = new Entry { Path = Path.Combine(root, "aggregate-a.exe"), BeforeBytes = 100 };
+  var b = new Entry { Path = Path.Combine(root, "aggregate-b.exe"), BeforeBytes = 100 };
+  entries.AddRange(new[] { a, b });
+  Control<ComboBox>(p, "StatusFilter").SelectedIndex = 2;
+  a.Status = "已压缩"; a.AfterBytes = 50; a.Refresh();
+  Call(p, "RequestBatchQueueRefresh"); Call(p, "RequestBatchQueueRefresh");
+  var timer = Field<DispatcherTimer>(p, "batchRefreshTimer");
+  Check(timer.IsEnabled, "burst completion schedules an aggregate refresh");
+  PumpUntil(() => !timer.IsEnabled);
+  Check(Control<ListView>(p, "Files").Items.Count == 1 && Control<TextBlock>(p, "SavedSize").Text == "50 B", "coalesced refresh updates active filter and saved bytes");
+  Control<ListView>(p, "Files").SelectedItem = a; a.Detail = "updated"; Call(p, "ShowDetail");
+  Check(Control<TextBox>(p, "Details").Text.Contains("updated"), "selected detail can refresh independently of the aggregate");
+  b.Status = "已压缩"; b.AfterBytes = 25; b.Refresh(); Call(p, "RequestBatchQueueRefresh");
+  Control<TextBox>(p, "SearchBox").Text = "aggregate-b.exe";
+  Check(!timer.IsEnabled && Control<ListView>(p, "Files").Items.Count == 1 && Control<TextBlock>(p, "SavedSize").Text == "125 B", "user search flushes pending aggregate refresh immediately");
+  Control<TextBox>(p, "SearchBox").Clear();
+  Control<ComboBox>(p, "StatusFilter").SelectedIndex = 0;
+  Check(Control<ListView>(p, "Files").Items.Count == 2, "resetting filters reveals the entire queue");
+  Click(p, "ClearButton");
+  Check(entries.Count == 0 && !timer.IsEnabled, "clear queue leaves no pending refresh");
+ }
+
  [STAThread] static int Main(string[] args) {
   string root = Path.Combine(Path.GetTempPath(), "upx-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
   try {
@@ -134,12 +158,14 @@ class UiFlowTests {
    Check(!Control<Button>(p, "RemoveButton").IsEnabled && !Control<FrameworkElement>(p, "ModeSelector").IsEnabled, "running queue locks removal and mode changes");
    Click(p, "StopButton"); PumpUntil(() => run.IsCompleted); run.GetAwaiter().GetResult();
    Check(entries.Any(e => e.CanRetry) && !entries.Any(e => e.Status == "等待中"), "stop marks pending work retryable");
+   Check(!Field<DispatcherTimer>(p, "batchRefreshTimer").IsEnabled, "cancellation flushes pending aggregate refresh");
    File.WriteAllBytes(a, Pe(0));
    Control<ComboBox>(p, "StatusFilter").SelectedIndex = 3; Control<TextBox>(p, "SearchBox").Text = "alpha";
    Click(p, "RetryButton"); Idle(p);
    Check(entries.Count(e => e.Status == "已压缩") == 2 && entries.Count(e => e.Status == "失败") == 1, "retry processes cancelled work and surfaces invalid PE failure");
    Check(Control<ComboBox>(p, "StatusFilter").SelectedIndex == 0 && Control<TextBox>(p, "SearchBox").Text == "", "retry reveals queue hidden by earlier filters");
    Check(Control<TextBlock>(p, "SavedSize").Text == QueueTools.Size(14336), "aggregate saved size matches completed results");
+   Check(!Field<DispatcherTimer>(p, "batchRefreshTimer").IsEnabled, "queue completion flushes pending aggregate refresh");
    File.WriteAllBytes(bad, Pe(0)); Click(p, "RetryButton"); Idle(p);
    Check(entries.All(e => e.Status == "已压缩") && new FileInfo(bad).Length == 1024, "failed file can be fixed and retried without reimporting");
    Control<ListView>(p, "Files").SelectedItem = entries[0]; string removed = entries[0].Path; Click(p, "RemoveButton");
@@ -154,6 +180,7 @@ class UiFlowTests {
    Click(p, "ClearButton");
    Call(p, "Add", (object)new[] { folder }); Click(p, "StopButton"); Idle(p);
    Check(entries.Count == 0 && !Control<ProgressBar>(p, "QueueProgress").IsIndeterminate, "stopping an import cancels results and resets scan progress");
+   CheckBatchRefresh(p, root);
    Capture(p, Path.Combine(Path.GetDirectoryName(args[0]), "preview-instrument.png"), 1180, 780);
    Capture(p, Path.Combine(Path.GetDirectoryName(args[0]), "preview-instrument-compact.png"), 1060, 700);
    if (args.Length > 1) {
