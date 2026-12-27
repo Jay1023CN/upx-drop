@@ -125,8 +125,15 @@ class HeadlessTests {
   // End-to-end stdio MCP, with a conventional initialize/initialized client.
   using (var p = Launch(cli, "mcp --root " + Quote(folder), true)) {
    try {
+    // Windows Process.StandardInput can write its encoding preamble when
+    // AutoFlush is enabled. If it does not, deliberately send one to exercise
+    // the real executable\u0027s UTF-8 stream-start compatibility.
+    if (p.StandardInput.Encoding.GetPreamble().Length == 0) {
+     byte[] bom = new byte[] { 0xef, 0xbb, 0xbf };
+     p.StandardInput.BaseStream.Write(bom, 0, bom.Length); p.StandardInput.BaseStream.Flush();
+    }
     var response = Exchange(p, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "headless-test", version = "1" } } });
-    Check(Convert.ToInt32(response["id"]) == 1 && Dict(response["result"]).ContainsKey("capabilities"), "real stdio initialize response");
+    Check(Object.Equals(response["id"], 1) && response.ContainsKey("result") && Dict(response["result"]).ContainsKey("capabilities"), "real stdio initialize response: " + Json.Serialize(response));
     Notify(p, new { jsonrpc = "2.0", method = "notifications/initialized" });
     response = Exchange(p, new { jsonrpc = "2.0", id = 2, method = "tools/list" });
     Check(Convert.ToInt32(response["id"]) == 2 && Json.Serialize(response).Contains("upx_compress"), "real stdio tool list, no notification reply");

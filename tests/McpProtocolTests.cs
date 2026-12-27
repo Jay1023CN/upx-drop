@@ -129,6 +129,7 @@ class McpProtocolTests {
    h.Send(Call(8,"upx_inspect",O("input","failure")));
    Check(Equals(V(D(h.Read(),"result"),"isError"),true),"structured operation failure is an MCP tool error");
    h.SendRaw("{"); IsError(h.Read(),-32700,"malformed JSON parse error");
+   h.SendRaw("\ufeff"+Json.Serialize(Req(9,"ping"))); IsError(h.Read(),-32700,"BOM within stream rejected");
    h.SendRaw("{'jsonrpc':'2.0','id':9,'method':'ping'}"); IsError(h.Read(),-32700,"non-JSON literal syntax rejected");
    h.SendRaw("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"method\":\"tools/call\"}"); IsError(h.Read(),-32700,"duplicate member rejected");
    h.SendRaw(new string('x',66000)); IsError(h.Read(),-32700,"oversized line rejected");

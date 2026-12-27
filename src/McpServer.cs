@@ -189,6 +189,7 @@ namespace UpxDrop {
    readonly TextReader reader;
    readonly char[] buffer = new char[2048];
    int at, count;
+   bool firstCharacter = true;
    public FramingReader(TextReader reader) { this.reader = reader; }
    public async Task<Line> NextAsync() {
     var line = new StringBuilder();
@@ -199,6 +200,9 @@ namespace UpxDrop {
       if (count == 0) return any ? new Line(line.ToString(),tooLong) : null;
      }
      char ch = buffer[at++];
+     // Some Windows pipe writers prefix UTF-8 with a BOM. Accept it once,
+     // at the start of the stream only; never emit one on stdout.
+     if (firstCharacter) { firstCharacter = false; if (ch == '\ufeff') continue; }
      if (ch == '\n') return new Line(line.ToString(),tooLong);
      any = true;
      if (tooLong) continue;
