@@ -31,6 +31,8 @@ class UpdaterTests {
    Rejected(Json("v99.0.0",false,url.Replace("Jay1023CN/upx-drop","other/project"),digest,false,2048),"different repository download rejected");
    Rejected(Json("v99.0.0",false,url,digest,false,128*1024*1024),"oversized update rejected");
    Rejected(Json("main",false,url,digest,false,2048),"non-version tag rejected");
+   foreach (string malformed in new[] { "99.0", "v99.0", "V99.0.0", "vv99.0.0", "v99.0.0.9", "99.0.0" })
+    Rejected(Json(malformed,false,url,digest,false,2048),"noncanonical version rejected: " + malformed);
    File.WriteAllText(path,"abc");
    Check(Updater.HashFile(path)=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","SHA-256 verified against known vector");
    bool tampered=false; try { Updater.ApplyAfterExit(new PendingUpdate { Path=path,Sha256=new string('0',64) }); } catch(InvalidDataException) { tampered=true; }

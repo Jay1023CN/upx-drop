@@ -34,7 +34,7 @@ namespace UpxDrop {
    object flag;
    if ((release.TryGetValue("draft", out flag) && object.Equals(flag, true)) || (release.TryGetValue("prerelease", out flag) && object.Equals(flag, true))) return null;
    string tag = StringValue(release, "tag_name"); Version latest;
-   if (string.IsNullOrEmpty(tag) || !Version.TryParse(tag.TrimStart('v', 'V'), out latest)) throw new InvalidDataException("Release 标签必须使用 v1.1.0 这样的版本号。");
+   if (string.IsNullOrEmpty(tag) || !Regex.IsMatch(tag, @"\Av[0-9]+\.[0-9]+\.[0-9]+\z") || !Version.TryParse(tag.Substring(1), out latest)) throw new InvalidDataException("Release 标签必须使用 v1.1.0 这样的版本号。");
    if (latest <= new Version(CurrentVersion)) return null;
    object raw;
    if (!release.TryGetValue("assets", out raw) || !(raw is IEnumerable)) throw new InvalidDataException("Release 缺少更新附件。");

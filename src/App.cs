@@ -28,7 +28,7 @@ namespace UpxDrop {
   UpxRunner activeRunner;
   PackOptions activeOptions;
   bool activeDecompress;
-  int activeSuccess, activeFailed, activeSkipped, maxBatchWorkers;
+  int activeSuccess, activeFailed, activeSkipped, maxBatchWorkers, nextWaitingIndex;
   long activeSaved;
   readonly string SettingFile;
   public Program(string settingsPath = null) { SettingFile = settingsPath ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpxDrop", "settings.txt"); }
@@ -288,17 +288,13 @@ namespace UpxDrop {
   void ShowDetail() { var entry = files.SelectedItem as Entry; details.Text = entry == null ? "选择文件，查看完整路径和处理日志。" : entry.Path + Environment.NewLine + entry.Detail; }
   Entry ClaimNextWaiting() {
    if (cancellation == null || cancellation.IsCancellationRequested) return null;
-   for (int i = 0; i < entries.Count; i++) {
-    var entry = entries[i];
-    if (entry.Status == "等待中") {
-     entry.AfterBytes = null;
-     entry.Operation = activeDecompress ? "解压" : "压缩";
-     entry.Refresh();
-     entry.Status = "处理中";
-     return entry;
-    }
-   }
-   return null;
+   var entry = QueueTools.NextWaiting(entries, ref nextWaitingIndex);
+   if (entry == null) return null;
+   entry.AfterBytes = null;
+   entry.Operation = activeDecompress ? "解压" : "压缩";
+   entry.Refresh();
+   entry.Status = "处理中";
+   return entry;
   }
   void SpawnAvailableWorkers() {
    if (activeWorkers == null || cancellation == null || cancellation.IsCancellationRequested) return;
@@ -349,7 +345,7 @@ namespace UpxDrop {
    string level = preset.SelectedIndex == 2 ? "best" : preset.SelectedIndex == 1 ? "fast" : "balanced";
    activeOptions = new PackOptions { Preset = level, Backup = backup.IsChecked == true, AllMethods = allMethods.IsChecked == true, CompressExports = exports.IsChecked == true, StripRelocs = relocs.IsChecked == true, Force = force.IsChecked == true, Overlay = overlay.SelectedIndex == 1 ? "strip" : overlay.SelectedIndex == 2 ? "skip" : "copy", CompressIcons = icons.SelectedIndex };
    activeRunner = new UpxRunner(engine);
-   activeSuccess = activeFailed = activeSkipped = 0; activeSaved = 0;
+   activeSuccess = activeFailed = activeSkipped = nextWaitingIndex = 0; activeSaved = 0;
    maxBatchWorkers = Math.Max(1, Math.Min(Environment.ProcessorCount, 8));
    activeWorkers = new List<Task>(maxBatchWorkers);
    progressText.Text = "正在准备…";

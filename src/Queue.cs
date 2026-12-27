@@ -17,24 +17,19 @@ namespace UpxDrop {
    OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
    OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
   }
-  public void RemoveCompleted() {
+  public void RemoveCompleted() { RemoveWhere(entry => entry.Complete); }
+  public void RemoveBatch(HashSet<Entry> targets) { RemoveWhere(targets.Contains); }
+  void RemoveWhere(Predicate<Entry> match) {
    CheckReentrancy();
-   int removed = 0;
-   for (int i = Items.Count - 1; i >= 0; i--) {
-    if (Items[i].Complete) { Items.RemoveAt(i); removed++; }
+   int write = 0;
+   for (int read = 0; read < Items.Count; read++) {
+    var entry = Items[read];
+    if (match(entry)) continue;
+    if (write != read) Items[write] = entry;
+    write++;
    }
-   if (removed == 0) return;
-   OnPropertyChanged(new PropertyChangedEventArgs("Count"));
-   OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-   OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
-  }
-  public void RemoveBatch(HashSet<Entry> targets) {
-   CheckReentrancy();
-   int removed = 0;
-   for (int i = Items.Count - 1; i >= 0; i--) {
-    if (targets.Contains(Items[i])) { Items.RemoveAt(i); removed++; }
-   }
-   if (removed == 0) return;
+   if (write == Items.Count) return;
+   while (Items.Count > write) Items.RemoveAt(Items.Count - 1);
    OnPropertyChanged(new PropertyChangedEventArgs("Count"));
    OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
    OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
@@ -47,8 +42,9 @@ namespace UpxDrop {
   static readonly PropertyChangedEventArgs SavingChanged = new PropertyChangedEventArgs("Saving");
   string path, name, folder;
   string cachedBefore, cachedAfter = "—", cachedSaving = "—";
-  long cachedBeforeBytes = -1;
+  long cachedBeforeBytes;
   long? cachedAfterBytes;
+  bool cacheValid;
   public string Path {
    get { return path; }
    set {
@@ -64,37 +60,20 @@ namespace UpxDrop {
   public long BeforeBytes;
   public long? AfterBytes;
   public string Status { get { return status; } set { if (status == value) return; status = value; Changed(StatusChanged); } }
-  public string Before {
-   get {
-    if (cachedBeforeBytes != BeforeBytes) { cachedBeforeBytes = BeforeBytes; cachedBefore = QueueTools.Size(BeforeBytes); }
-    return cachedBefore;
-   }
+  void UpdateCache() {
+   if (cacheValid && cachedBeforeBytes == BeforeBytes && cachedAfterBytes == AfterBytes) return;
+   cachedBeforeBytes = BeforeBytes; cachedAfterBytes = AfterBytes; cacheValid = true;
+   cachedBefore = QueueTools.Size(BeforeBytes);
+   cachedAfter = AfterBytes.HasValue ? QueueTools.Size(AfterBytes.Value) : "—";
+   cachedSaving = !AfterBytes.HasValue || BeforeBytes == 0 ? "—" : ((BeforeBytes - AfterBytes.Value) * 100.0 / BeforeBytes).ToString("0.0") + "%";
   }
-  public string After {
-   get {
-    if (cachedAfterBytes != AfterBytes) {
-     cachedAfterBytes = AfterBytes;
-     cachedAfter = AfterBytes.HasValue ? QueueTools.Size(AfterBytes.Value) : "—";
-     cachedSaving = !AfterBytes.HasValue || BeforeBytes == 0 ? "—" : ((BeforeBytes - AfterBytes.Value) * 100.0 / BeforeBytes).ToString("0.0") + "%";
-    }
-    return cachedAfter;
-   }
-  }
-  public string Saving {
-   get {
-    if (cachedAfterBytes != AfterBytes || cachedBeforeBytes != BeforeBytes) {
-     if (cachedBeforeBytes != BeforeBytes) { cachedBeforeBytes = BeforeBytes; cachedBefore = QueueTools.Size(BeforeBytes); }
-     cachedAfterBytes = AfterBytes;
-     cachedAfter = AfterBytes.HasValue ? QueueTools.Size(AfterBytes.Value) : "—";
-     cachedSaving = !AfterBytes.HasValue || BeforeBytes == 0 ? "—" : ((BeforeBytes - AfterBytes.Value) * 100.0 / BeforeBytes).ToString("0.0") + "%";
-    }
-    return cachedSaving;
-   }
-  }
+  public string Before { get { UpdateCache(); return cachedBefore; } }
+  public string After { get { UpdateCache(); return cachedAfter; } }
+  public string Saving { get { UpdateCache(); return cachedSaving; } }
   public bool CanRetry { get { return Status == "失败" || Status == "已取消"; } }
   public bool Complete { get { return Status == "已压缩" || Status == "已解压" || Status == "已跳过"; } }
   public void Refresh() {
-   cachedBeforeBytes = -1; cachedAfterBytes = null;
+   cacheValid = false;
    Changed(BeforeChanged); Changed(AfterChanged); Changed(SavingChanged);
   }
   public void Retry() { if (!CanRetry) return; Detail = ""; AfterBytes = null; Operation = "—"; Status = "等待中"; Refresh(); }
@@ -111,6 +90,14 @@ namespace UpxDrop {
    if (bytes >= 1073741824) return (bytes / 1073741824.0).ToString("0.00") + " GB";
    if (bytes >= 1048576) return (bytes / 1048576.0).ToString("0.00") + " MB";
    return bytes < 1024 ? bytes + " B" : (bytes / 1024.0).ToString("0.0") + " KB";
+  }
+  public static Entry NextWaiting(IList<Entry> entries, ref int cursor) {
+   // While a batch runs, entries are only appended; claimed entries cannot become waiting.
+   while (cursor < entries.Count) {
+    var entry = entries[cursor++];
+    if (entry.Status == "等待中") return entry;
+   }
+   return null;
   }
   public static bool Matches(Entry entry, string search, int filter) {
    bool status = filter == 0 || (filter == 1 && (entry.Status == "等待中" || entry.Status == "处理中")) || (filter == 2 && entry.Complete) || (filter == 3 && entry.CanRetry);
