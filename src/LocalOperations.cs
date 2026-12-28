@@ -7,6 +7,12 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace UpxDrop {
+ // A verified input can still fail in engine preparation or transformation.
+ // Keep this separate from caller argument/PE validation errors.
+ internal sealed class HeadlessProcessingException : IOException {
+  internal HeadlessProcessingException(string message, Exception inner) : base(message, inner) { }
+ }
+
  public sealed class LocalOperations {
   const long InputLimit = 512L * 1024 * 1024;
   readonly string root, boundary;
@@ -133,16 +139,33 @@ namespace UpxDrop {
       await stream.CopyToAsync(copy, 262144, token).ConfigureAwait(false);
      }
      token.ThrowIfCancellationRequested();
-     var runner = new UpxRunner(getEngine());
-     PackResult packed = await runner.ProcessAsync(stage, new PackOptions { Preset = level }, decompress, token).ConfigureAwait(false);
+     string engine;
+     try { engine = getEngine(); }
+     catch (Exception ex) {
+      if (!(ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException)) throw;
+      throw new HeadlessProcessingException("UPX engine preparation failed. Check the installation and engine cache.", ex);
+     }
+     PackResult packed;
+     try {
+      var runner = new UpxRunner(engine);
+      packed = await runner.ProcessAsync(stage, new PackOptions { Preset = level }, decompress, token).ConfigureAwait(false);
+     } catch (Exception ex) {
+      if (!(ex is InvalidDataException || ex is FileNotFoundException || ex is DirectoryNotFoundException || ex is UnauthorizedAccessException)) throw;
+      throw new HeadlessProcessingException("UPX failed while processing the temporary copy.", ex);
+     }
      token.ThrowIfCancellationRequested();
      if (packed.Status == "已跳过") { result["status"] = "skipped"; result["outputCreated"] = false; result["message"] = "No transformed file was created."; return result; }
      string expected = decompress ? "已解压" : "已压缩";
      if (packed.Status != expected) throw new IOException("UPX did not return a successful result.");
-     RejectLinks(stage, false);
-     using (var finished = new FileStream(stage, FileMode.Open, FileAccess.Read, FileShare.Read)) {
-      if (UpxRunner.IsSignedPE(finished)) throw new IOException("Unexpected signed result.");
-      result["outputBytes"] = finished.Length; result["savedBytes"] = original - finished.Length;
+     try {
+      RejectLinks(stage, false);
+      using (var finished = new FileStream(stage, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+       if (UpxRunner.IsSignedPE(finished)) throw new IOException("Unexpected signed result.");
+       result["outputBytes"] = finished.Length; result["savedBytes"] = original - finished.Length;
+      }
+     } catch (Exception ex) {
+      if (!(ex is InvalidDataException || ex is FileNotFoundException || ex is DirectoryNotFoundException || ex is UnauthorizedAccessException)) throw;
+      throw new HeadlessProcessingException("UPX output validation failed.", ex);
      }
      Output(destination, input);   // Revalidate close to publication.
      token.ThrowIfCancellationRequested();

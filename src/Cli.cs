@@ -64,16 +64,22 @@ namespace UpxDrop {
      Print(result);
      return Object.Equals(result["status"], "skipped") ? 3 : 0;
     } catch (Exception ex) {
-     int exit = ex is OperationCanceledException ? 130 : ex is ArgumentException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is FileNotFoundException || ex is DirectoryNotFoundException ? 2 : 1;
-     string error = ex is ArgumentException ? ex.Message : ex is InvalidDataException ? "Input is not a supported Windows PE file." :
-      ex is OperationCanceledException ? "Cancelled." : ex is UnauthorizedAccessException ? "Permission denied." :
-      ex is FileNotFoundException || ex is DirectoryNotFoundException ? "A requested file or folder does not exist." :
-      ex is TimeoutException ? "UPX timed out." : ex is IOException ? "File processing failed or output already exists." : "UPX operation failed.";
+     int exit = ExitCode(ex);
+     string error = ErrorMessage(ex);
      var failure = new { ok = false, status = "error", operation = command, error = error, exitCode = exit };
      if (mcp) Write(Console.OpenStandardError(), Json.Serialize(failure)); else Print(failure);
      return exit;
     }
    }
+  }
+  internal static int ExitCode(Exception ex) {
+   return ex is OperationCanceledException ? 130 : ex is ArgumentException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is FileNotFoundException || ex is DirectoryNotFoundException ? 2 : 1;
+  }
+  internal static string ErrorMessage(Exception ex) {
+   return ex is HeadlessProcessingException || ex is ArgumentException ? ex.Message : ex is InvalidDataException ? "Input is not a supported Windows PE file." :
+    ex is OperationCanceledException ? "Cancelled." : ex is UnauthorizedAccessException ? "Permission denied." :
+    ex is FileNotFoundException || ex is DirectoryNotFoundException ? "A requested file or folder does not exist." :
+    ex is TimeoutException ? "UPX timed out." : ex is IOException ? "File processing failed or output already exists." : "UPX operation failed.";
   }
   static void Print(object message) { Write(Console.OpenStandardOutput(), Json.Serialize(message)); }
   static void Write(Stream stream, string message) {

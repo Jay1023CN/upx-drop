@@ -36,6 +36,10 @@ if ($Test) {
  if ($LASTEXITCODE -ne 0) { throw 'MCP protocol test compilation failed.' }
  & "$root\work\McpProtocolTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'MCP protocol tests failed.' }
+ & $compiler /nologo /target:exe /main:HeadlessFailureTests /utf8output /codepage:65001 "/out:$root\work\HeadlessFailureTests.exe" @cliRefs "$root\src\Cli.cs" "$root\src\LocalOperations.cs" "$root\src\McpServer.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\tests\HeadlessFailureTests.cs"
+ if ($LASTEXITCODE -ne 0) { throw 'Headless failure test compilation failed.' }
+ & "$root\work\HeadlessFailureTests.exe"
+ if ($LASTEXITCODE -ne 0) { throw 'Headless failure tests failed.' }
  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\EngineTests.exe" @references "/resource:$archive,upx.zip" "$root\src\EngineDownload.cs" "$root\tests\EngineTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'Engine test compilation failed.' }
  & "$root\work\EngineTests.exe"
