@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -97,6 +98,25 @@ class McpProtocolTests {
   var error=D(response,"error");
   Check(error!=null && Convert.ToInt32(V(error,"code"))==code,label);
  }
+ static void IsToolError(IDictionary<string,object> response,object id,string message,bool structured,bool modern,string label) {
+  var result=D(response,"result");
+  var content=V(result,"content") as object[];
+  var text=content == null || content.Length != 1 ? null : V(content[0] as IDictionary<string,object>,"text") as string;
+  var data=text == null ? null : Json.DeserializeObject(text) as IDictionary<string,object>;
+  Check(Equals(V(response,"id"),id) && !response.ContainsKey("error") && Equals(V(result,"isError"),true) &&
+    Equals(V(data,"ok"),false) && Equals(V(data,"error"),message) &&
+    (structured ? Equals(V(D(result,"structuredContent"),"error"),message) : !result.ContainsKey("structuredContent")) &&
+    (!modern || (Equals(V(result,"resultType"),"complete") && D(D(result,"_meta"),"io.modelcontextprotocol/serverInfo")!=null)),label);
+ }
+ static void IsArgumentError(IDictionary<string,object> response,object id,string message,string version,string label) {
+  bool modern=version=="2026-07-28";
+  if(modern || version=="2025-11-25") IsToolError(response,id,message,true,modern,label);
+  else {
+   var error=D(response,"error");
+   Check(Equals(V(response,"id"),id) && !response.ContainsKey("result") &&
+     error!=null && Convert.ToInt32(V(error,"code"))==-32602 && Equals(V(error,"message"),message),label);
+  }
+ }
  static void Init(Harness h,string version) {
   h.Send(Req(1,"initialize",O("protocolVersion",version,"capabilities",O(),"clientInfo",O("name","test","version","1"))));
   var result=D(h.Read(),"result");
@@ -120,9 +140,9 @@ class McpProtocolTests {
    int before=h.Invocations;
    h.Send(Note("tools/call",O("name","upx_inspect","arguments",O("input","not-called"))));
    h.Send(Req(3,"ping")); Check(D(h.Read(),"result")!=null && h.Invocations==before,"notifications never invoke tools or reply");
-   h.Send(Call(4,"upx_inspect",O("input","test.exe","extra",true))); IsError(h.Read(),-32602,"unknown tool argument rejected");
+   h.Send(Call(4,"upx_inspect",O("input","test.exe","extra",true))); IsToolError(h.Read(),4,"Tool arguments must be strings.",true,false,"unknown non-string tool argument rejected as tool error");
    h.Send(Call(5,"shell_exec",O("input","test"))); IsError(h.Read(),-32602,"unknown tool rejected");
-   h.Send(Call(6,"upx_plan",O("input","test.exe","output","out.exe","operation","decompress","preset","best"))); IsError(h.Read(),-32602,"decompression plan rejects compression preset");
+   h.Send(Call(6,"upx_plan",O("input","test.exe","output","out.exe","operation","decompress","preset","best"))); IsToolError(h.Read(),6,"Decompression does not take a compression preset. Remove preset.",true,false,"decompression plan rejects compression preset as tool error");
    Check(h.Invocations==before,"malformed and unknown tools never invoked");
    h.Send(Call(7,"upx_inspect",O("input","throw")));
    response=h.Read(); Check(Equals(V(D(response,"result"),"isError"),true) && !Json.Serialize(response).Contains("private-path"),"tool failure is sanitized");
@@ -174,6 +194,69 @@ class McpProtocolTests {
    h.Send(Req(6,"ping",O("_meta",Meta()))); Check(Equals(V(h.Read(),"id"),6) && h.Invocations==1,"modern tool notification never invokes");
   }
  }
+ static void InputValidation() {
+  foreach(string version in new [] {"2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"}) {
+   using(var h=new Harness()) {
+    bool modern=version=="2026-07-28";
+    if(!modern) Init(h,version);
+    Func<IDictionary<string,object>,IDictionary<string,object>> send = request => {
+     if(modern) request["_meta"]=Meta();
+     h.Send(request); return h.Read();
+    };
+    var tools=(object[])V(D(send(Req("list","tools/list")),"result"),"tools");
+    var plan=tools.Cast<IDictionary<string,object>>().Single(t => Equals(V(t,"name"),"upx_plan"));
+    var schema=D(plan,"inputSchema");
+    var not=D(schema,"not");
+    Check(((object[])V(not,"required")).Cast<string>().SequenceEqual(new [] {"operation","preset"}) &&
+      ((object[])V(D(D(not,"properties"),"operation"),"enum")).Cast<string>().SequenceEqual(new [] {"decompress"}),
+      "plan schema disallows decompress+preset "+version);
+    var pattern=V(D(D(schema,"properties"),"input"),"pattern") as string;
+    var pathRegex=new Regex(pattern);
+    // Compare every BMP code unit against the runtime definition. This also
+    // catches NEL/BOM differences between ECMAScript and other regex engines.
+    Check(Enumerable.Range(0,65536).All(i => pathRegex.IsMatch(new string((char)i,1)) == !Char.IsWhiteSpace((char)i)),
+      "path schema matches runtime whitespace definition "+version);
+    IsArgumentError(send(Call("empty","upx_inspect",O("input","  "))),"empty","Provide a nonempty input file path.",version,"missing/blank input "+version);
+    IsArgumentError(send(Call("nel","upx_inspect",O("input","\u0085"))),"nel","Provide a nonempty input file path.",version,"NEL-only input rejected "+version);
+    IsArgumentError(send(Call("unicode-blank","upx_compress",O("input","test.exe","output","\u00A0\u2003\u3000"))),"unicode-blank","Provide a nonempty output file path.",version,"Unicode-space-only output rejected "+version);
+    // BOM-like code point isn't whitespace to .NET. It is valid at this
+    // validation layer, not a guarantee the real local path will exist.
+    var bomResult=D(send(Call("bom","upx_inspect",O("input","\uFEFF"))),"result");
+    Check(Equals(V(bomResult,"isError"),false) && h.Invocations==1,"BOM-like input reaches delegate "+version);
+    IsArgumentError(send(Call("extra","upx_inspect",O("input","test.exe","extra","x"))),"extra","Unknown tool argument. Use only arguments in the tool schema.",version,"unknown argument "+version);
+    IsArgumentError(send(Call("missing","upx_compress",O("input","test.exe"))),"missing","Provide a nonempty output file path.",version,"missing output "+version);
+    IsArgumentError(send(Call("operation","upx_plan",O("input","test.exe","output","out.exe","operation","test"))),"operation","Operation must be compress or decompress.",version,"wrong operation "+version);
+    IsArgumentError(send(Call("preset","upx_compress",O("input","test.exe","output","out.exe","preset","ultra"))),"preset","Preset must be fast, balanced or best.",version,"bad preset "+version);
+    IsArgumentError(send(Call("decomp","upx_plan",O("input","test.exe","output","out.exe","operation","decompress","preset","best"))),"decomp","Decompression does not take a compression preset. Remove preset.",version,"decompress preset "+version);
+    IsArgumentError(send(Req("omitted","tools/call",O("name","upx_inspect"))),"omitted","Provide a nonempty input file path.",version,"optional arguments omitted "+version);
+    IsError(send(Req("array","tools/call",O("name","upx_inspect","arguments",new object[] {}))),-32602,"invalid arguments envelope "+version);
+    IsError(send(Call("unknown","upx_unknown",O("input","test.exe"))),-32602,"unknown tool protocol error "+version);
+    Check(h.Invocations==1,"invalid tools never execute "+version);
+    // Correct just the rejected parameter and retry; exactly one operation executes.
+    var result=D(send(Call("retry","upx_plan",O("input","test.exe","output","out.exe","operation","decompress"))),"result");
+    Check(Equals(V(result,"isError"),false) && h.Invocations==2 &&
+      (modern || string.CompareOrdinal(version,"2025-06-18")>=0 ? D(result,"structuredContent")!=null : !result.ContainsKey("structuredContent")),
+      "corrected retry works "+version);
+   }
+  }
+  using(var h=new Harness()) {
+   h.Send(Req("fallback","initialize",O("protocolVersion","1900-01-01","capabilities",O(),"clientInfo",O("name","test","version","1"))));
+   Check(Equals(V(D(h.Read(),"result"),"protocolVersion"),"2025-11-25"),"unknown version negotiates latest legacy");
+   h.Send(Note("notifications/initialized"));
+   h.Send(Call("fallback-invalid","upx_inspect",O("input"," ")));
+   IsArgumentError(h.Read(),"fallback-invalid","Provide a nonempty input file path.","2025-11-25","negotiated legacy version determines validation reply");
+   Check(h.Invocations==0,"fallback invalid tool never invokes");
+  }
+  using(var h=new Harness()) {
+   Init(h,"2024-11-05");
+   var modernCall=Call("modern-invalid","upx_inspect",O("input"," "));
+   modernCall["_meta"]=Meta();
+   h.Send(modernCall); IsArgumentError(h.Read(),"modern-invalid","Provide a nonempty input file path.","2026-07-28","explicit modern metadata determines validation reply");
+   h.Send(Call("old-invalid","upx_inspect",O("input"," ")));
+   IsArgumentError(h.Read(),"old-invalid","Provide a nonempty input file path.","2024-11-05","negotiated legacy behavior unchanged after modern request");
+   Check(h.Invocations==0,"mixed validation never invokes");
+  }
+ }
  static void Capacity() {
   var h = new Harness();
   using(h) {
@@ -188,7 +271,7 @@ class McpProtocolTests {
   Check(h.Invocations==1 && h.SlowCancelled.IsSet,"EOF cancels pending work without executing queued tools");
  }
  static int Main() {
-  try { Legacy(); Modern(); Capacity(); Console.WriteLine(passed+" MCP protocol checks passed"); return 0; }
+  try { Legacy(); Modern(); Capacity(); InputValidation(); Console.WriteLine(passed+" MCP protocol checks passed"); return 0; }
   catch(Exception e) { Console.Error.WriteLine(e); return 1; }
  }
 }

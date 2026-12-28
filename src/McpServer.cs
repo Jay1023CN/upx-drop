@@ -39,7 +39,9 @@ namespace UpxDrop {
   static IDictionary<string, object> Property(string description, params string[] choices) {
    var p = Obj("type","string","description", description);
    if (choices.Length != 0) p.Add("enum", choices);
-   else p.Add("minLength", 1);
+   // Match .NET Char.IsWhiteSpace explicitly rather than relying on a
+   // client regex engine's different interpretation of \S (e.g. NEL/BOM).
+   else { p.Add("minLength", 1); p.Add("pattern", @"[^\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"); }
    return p;
   }
   static Dictionary<string, object> Tool(string name, string description, bool readOnly, IDictionary<string, object> properties, params string[] required) {
@@ -50,10 +52,13 @@ namespace UpxDrop {
   static IDictionary<string, object>[] Tools() {
    const string input = "Explicit Windows EXE or DLL file within the configured workspace, never executed.";
    const string output = "Distinct, nonexistent output EXE or DLL within the configured workspace.";
+   var plan = Tool("upx_plan","Check a local operation and output path without writing a file; certificate-bearing inputs may be skipped; compression ratio is not predicted.",true,
+     Obj("input",Property(input),"output",Property(output),"operation",Property("Operation to plan.","compress","decompress"),"preset",Property("Compression-only preset (default balanced); omit for decompress.","fast","balanced","best")),"input","output","operation");
+   // The advertised contract must reject a compression preset for a decompression plan.
+   Dict(plan,"inputSchema")["not"] = Obj("properties",Obj("operation",Obj("enum",new [] {"decompress"})),"required",new [] {"operation","preset"});
    return new IDictionary<string, object>[] {
     Tool("upx_inspect","Read PE format, byte size and certificate-table presence without executing or modifying the input; this is not signature verification.",true,Obj("input",Property(input)),"input"),
-    Tool("upx_plan","Check a local operation and output path without writing a file; certificate-bearing inputs may be skipped; compression ratio is not predicted.",true,
-      Obj("input",Property(input),"output",Property(output),"operation",Property("Operation to plan.","compress","decompress"),"preset",Property("Compression-only preset (default balanced); omit for decompress.","fast","balanced","best")),"input","output","operation"),
+    plan,
     Tool("upx_compress","Compress a local PE file to a new file using the built-in official UPX, preserving the original.",false,
       Obj("input",Property(input),"output",Property(output),"preset",Property("Compression preset (default balanced).","fast","balanced","best")),"input","output"),
     Tool("upx_decompress","Decompress a local UPX PE file to a new file, preserving the original.",false,
@@ -61,22 +66,23 @@ namespace UpxDrop {
    };
   }
   static bool KnownTool(string name) { return name == "upx_inspect" || name == "upx_plan" || name == "upx_compress" || name == "upx_decompress"; }
-  static bool ValidArguments(string name, IDictionary<string, object> args) {
-   if (args == null) return false;
-   if (string.IsNullOrWhiteSpace(Str(args,"input"))) return false;
-   if (name != "upx_inspect" && string.IsNullOrWhiteSpace(Str(args,"output"))) return false;
-   if (name == "upx_plan" && Str(args,"operation") != "compress" && Str(args,"operation") != "decompress") return false;
-   if (name == "upx_plan" && Str(args,"operation") == "decompress" && args.ContainsKey("preset")) return false;
+  // Describe invalid inputs without invoking the operation or echoing user data.
+  static string ArgumentError(string name, IDictionary<string, object> args) {
+   if (string.IsNullOrWhiteSpace(Str(args,"input"))) return "Provide a nonempty input file path.";
+   if (name != "upx_inspect" && string.IsNullOrWhiteSpace(Str(args,"output"))) return "Provide a nonempty output file path.";
+   if (name == "upx_plan" && Str(args,"operation") != "compress" && Str(args,"operation") != "decompress") return "Operation must be compress or decompress.";
+   if (name == "upx_plan" && Str(args,"operation") == "decompress" && args.ContainsKey("preset")) return "Decompression does not take a compression preset. Remove preset.";
    foreach (var pair in args) {
-    if (!(pair.Value is string)) return false;
+    if (!(pair.Value is string)) return "Tool arguments must be strings.";
     if (pair.Key == "input" || (pair.Key == "output" && name != "upx_inspect") || (pair.Key == "operation" && name == "upx_plan")) continue;
     if (pair.Key == "preset" && (name == "upx_plan" || name == "upx_compress")) {
      string preset = (string)pair.Value;
      if (preset == "fast" || preset == "balanced" || preset == "best") continue;
+     return "Preset must be fast, balanced or best.";
     }
-    return false;
+    return "Unknown tool argument. Use only arguments in the tool schema.";
    }
-   return true;
+   return null;
   }
   Dictionary<string, object> Result(object id, Dictionary<string, object> result, bool modern) {
    if (modern) {
@@ -311,7 +317,16 @@ namespace UpxDrop {
      if (method != "tools/call") { Write(output,Error(id,-32601,"Method not found")); continue; }
      string name = Str(p,"name");
      var args = Dict(p,"arguments");
-     if (!KnownTool(name) || !ValidArguments(name,args)) { Write(output,Error(id,-32602,"Unknown tool or invalid arguments")); continue; }
+     if (!KnownTool(name)) { Write(output,Error(id,-32602,"Unknown tool")); continue; }
+     if (p.ContainsKey("arguments") && args == null) { Write(output,Error(id,-32602,"Tool arguments must be an object")); continue; }
+     string argumentError = ArgumentError(name,args ?? Obj());
+     if (argumentError != null) {
+      // SEP-1303 (2025-11-25) made tool input validation failures recoverable
+      // tool errors. Preserve the older protocol-error contract when negotiated.
+      if (modern || legacyVersion == LatestLegacy) Write(output,ToolResult(id,Obj("ok",false,"error",argumentError),modern,legacyVersion));
+      else Write(output,Error(id,-32602,argumentError));
+      continue;
+     }
      RequestState work;
      lock (gate) {
       if (pending.Count >= MaxPending) { Write(output,Error(id,-32603,"Too many pending tool requests")); continue; }
