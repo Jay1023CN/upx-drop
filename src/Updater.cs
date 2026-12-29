@@ -16,7 +16,7 @@ namespace UpxDrop {
  public sealed class ReleaseAsset { public string Version, Url, ChecksumUrl, Digest; public long Size; }
  public static class Updater {
   public const string RepositoryUrl = "https://github.com/Jay1023CN/upx-drop";
-  public const string CurrentVersion = "1.5.0";
+  public const string CurrentVersion = "1.5.1";
   const string AssetName = "UpxDrop.exe";
   sealed class Client : WebClient {
    public Client() { Headers["User-Agent"] = "UpxDrop/" + CurrentVersion; Headers["Accept"] = "application/vnd.github+json"; }
@@ -65,18 +65,23 @@ namespace UpxDrop {
   static async Task<T> WithTimeout<T>(Client client, Task<T> task, int milliseconds) {
    await WithTimeout(client, (Task)task, milliseconds); return await task;
   }
-  public static async Task<PendingUpdate> DownloadLatestAsync(CancellationToken token = default(CancellationToken)) {
+  public static async Task<PendingUpdate> DownloadLatestAsync(CancellationToken token = default(CancellationToken), IProgress<string> progress = null) {
    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
    using (var client = new Client()) using (token.Register(client.CancelAsync)) {
     token.ThrowIfCancellationRequested();
+    if (progress != null) progress.Report("正在检查新版本…");
     string json;
     try { json = await WithTimeout(client, client.DownloadStringTaskAsync("https://api.github.com/repos/Jay1023CN/upx-drop/releases/latest"), 30000); }
     catch (WebException ex) { var response = ex.Response as HttpWebResponse; if (response != null && response.StatusCode == HttpStatusCode.NotFound) { response.Dispose(); return null; } throw; }
+    token.ThrowIfCancellationRequested();
     var asset = ParseRelease(json);
     if (asset == null) return null;
     string expected = asset.Digest;
     if (expected == null) {
+     token.ThrowIfCancellationRequested();
+     if (progress != null) progress.Report("正在读取更新校验信息…");
      string checksum = await WithTimeout(client, client.DownloadStringTaskAsync(asset.ChecksumUrl), 30000);
+     token.ThrowIfCancellationRequested();
      var match = Regex.Match(checksum.Trim(), "^([a-fA-F0-9]{64})[ \\t]+\\*?UpxDrop\\.exe$");
      if (!match.Success) throw new InvalidDataException("更新校验文件格式无效。");
      expected = match.Groups[1].Value.ToLowerInvariant();
@@ -85,10 +90,22 @@ namespace UpxDrop {
     Directory.CreateDirectory(folder); string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".exe");
     try {
      token.ThrowIfCancellationRequested();
+     if (progress != null) {
+      progress.Report("正在下载 v" + asset.Version + "…");
+      int lastPercent = -1;
+      client.DownloadProgressChanged += delegate(object sender, DownloadProgressChangedEventArgs e) {
+       int percent = e.ProgressPercentage;
+       if (percent == lastPercent) return;
+       lastPercent = percent;
+       progress.Report("正在下载 v" + asset.Version + " · " + percent + "%");
+      };
+     }
      await WithTimeout(client, client.DownloadFileTaskAsync(asset.Url, path), 120000);
      token.ThrowIfCancellationRequested();
+     if (progress != null) progress.Report("正在校验 v" + asset.Version + "…");
      if (new FileInfo(path).Length != asset.Size || HashFile(path) != expected) throw new InvalidDataException("更新包的大小或 SHA-256 校验失败，已取消更新。");
      using (var input = File.OpenRead(path)) if (input.ReadByte() != 'M' || input.ReadByte() != 'Z') throw new InvalidDataException("更新包不是 Windows EXE。");
+     token.ThrowIfCancellationRequested();
      return new PendingUpdate { Version = asset.Version, Path = path, Sha256 = expected };
     } catch { if (File.Exists(path)) File.Delete(path); throw; }
    }

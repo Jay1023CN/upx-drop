@@ -144,12 +144,17 @@ namespace UpxDrop {
   async Task CheckUpdates(bool manual) {
    if (updateChecking) return;
    updateChecking = true; updateCancellation = new CancellationTokenSource(); updateButton.IsEnabled = false;
+   var attempt = updateCancellation;
+   updateStatusText.Text = "正在检查新版本…";
    try {
-    pendingUpdate = await Updater.DownloadLatestAsync(updateCancellation.Token);
+    var updateProgress = new Progress<string>(message => {
+     if (updateChecking && object.ReferenceEquals(updateCancellation, attempt) && !closeRequested) updateStatusText.Text = message;
+    });
+    pendingUpdate = await Updater.DownloadLatestAsync(attempt.Token, updateProgress);
     if (pendingUpdate != null) {
      updateButton.Content = "退出并更新";
      updateStatusText.Text = "新版 " + pendingUpdate.Version + " 已就绪，退出后安装。";
-    } else if (manual) updateStatusText.Text = "当前已是最新版本。";
+    } else updateStatusText.Text = "当前 v" + Updater.CurrentVersion + " · 已是最新版本";
    } catch (Exception ex) { if (!closeRequested) { updateStatusText.Text = "更新不可用，当前版本可继续使用。"; if (manual) details.Text = ex.Message; } }
    finally { updateChecking = false; updateCancellation.Dispose(); updateCancellation = null; updateButton.IsEnabled = true; TryClose(); }
   }
