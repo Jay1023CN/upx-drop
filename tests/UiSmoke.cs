@@ -51,7 +51,10 @@ class UiSmoke {
     string root=Path.Combine(Path.GetTempPath(),"upxdrop-single-file-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
     try {
      string exe=Path.Combine(root,"UpxDrop.exe"); File.Copy(args[2],exe);
-     using(var process=Process.Start(new ProcessStartInfo(exe,"--no-update-check") { UseShellExecute=false, WorkingDirectory=root })) {
+     var startup = new ProcessStartInfo(exe,"--no-update-check") { UseShellExecute=false, WorkingDirectory=root };
+     startup.EnvironmentVariables["UPXDROP_SETTINGS_PATH"] = Path.Combine(root,"settings.txt");
+     var ready = Path.Combine(root,Guid.NewGuid().ToString("N")+".ready"); startup.EnvironmentVariables["UPXDROP_UPDATE_HEALTH_FILE"] = ready;
+     using(var process=Process.Start(startup)) {
       try {
        var watch=Stopwatch.StartNew(); IntPtr targetWnd = IntPtr.Zero;
        while(watch.Elapsed.TotalSeconds<20 && !process.HasExited) {
@@ -63,6 +66,13 @@ class UiSmoke {
        }
        if(targetWnd == IntPtr.Zero) throw new Exception("Single-file application did not open its main window.");
        Console.WriteLine("PASS application starts offline from a directory containing only UpxDrop.exe");
+       watch.Restart(); bool healthy = false;
+       while(watch.Elapsed.TotalSeconds<15 && !process.HasExited) {
+        try { if (File.Exists(ready) && File.ReadAllText(ready)==process.Id.ToString()) { healthy=true; break; } } catch (IOException) {}
+        Thread.Sleep(100);
+       }
+       if (!healthy) throw new Exception("Single-file application did not confirm healthy GUI startup.");
+       Console.WriteLine("PASS actual GUI confirms readiness after loading");
        PostMessage(targetWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
        process.CloseMainWindow();
        if(!process.WaitForExit(5000)) throw new Exception("Application did not close cleanly.");

@@ -12,12 +12,12 @@ $output = Join-Path $root 'dist\UpxDrop'
 New-Item -ItemType Directory -Force -Path $output, "$root\work" | Out-Null
 $references = @('System.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Core.dll','System.Xml.dll','System.Xaml.dll','System.Web.Extensions.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll') | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 $resources = @("/resource:$root\src\Assets\AppIcon.xaml,AppIcon.xaml", "/resource:$root\src\MainWindow.xaml,MainWindow.xaml", "/resource:$archive,upx.zip", "/resource:$root\LICENSE,LICENSE", "/resource:$root\THIRD_PARTY_NOTICES.md,THIRD_PARTY_NOTICES.md", "/resource:$root\tools\UPX-LICENSE,UPX-LICENSE")
-& $compiler /nologo /target:winexe /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @resources @references "$root\src\Queue.cs" "$root\src\App.cs" "$root\src\Appearance.cs" "$root\src\Tutorial.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
+& $compiler /nologo /target:winexe /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @resources @references "$root\src\Queue.cs" "$root\src\App.cs" "$root\src\Appearance.cs" "$root\src\Tutorial.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 # The console companion leaves the existing single-file GUI distribution unchanged.
 $cliResources = @("/resource:$archive,upx.zip", "/resource:$root\LICENSE,LICENSE", "/resource:$root\THIRD_PARTY_NOTICES.md,THIRD_PARTY_NOTICES.md", "/resource:$root\tools\UPX-LICENSE,UPX-LICENSE")
 $cliRefs = @('System.dll','System.Core.dll','System.Web.Extensions.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
-& $compiler /nologo /target:exe /main:UpxDrop.Cli /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop-cli.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @cliResources @cliRefs "$root\src\Cli.cs" "$root\src\LocalOperations.cs" "$root\src\McpServer.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
+& $compiler /nologo /target:exe /main:UpxDrop.Cli /platform:anycpu /optimize+ /utf8output /codepage:65001 "/out:$output\UpxDrop-cli.exe" "/win32manifest:$root\app.manifest" "/win32icon:$root\src\Assets\AppIcon.ico" @cliResources @cliRefs "$root\src\Cli.cs" "$root\src\LocalOperations.cs" "$root\src\McpServer.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\src\AssemblyInfo.cs"
 if ($LASTEXITCODE -ne 0) { throw 'CLI build failed.' }
 if ($Test) {
  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\QueueTests.exe" "$root\src\Queue.cs" "$root\tests\QueueTests.cs"
@@ -28,10 +28,14 @@ if ($Test) {
  if ($LASTEXITCODE -ne 0) { throw 'Core test compilation failed.' }
  & "$root\work\CoreTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
- & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\UpdaterTests.exe" /reference:System.Web.Extensions.dll "$root\src\Updater.cs" "$root\tests\UpdaterTests.cs"
+ & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\UpdaterTests.exe" /reference:System.Web.Extensions.dll "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\tests\UpdaterTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'Updater test compilation failed.' }
  & "$root\work\UpdaterTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed.' }
+ & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\UpdateSessionTests.exe" "$root\src\UpdateSession.cs" "$root\tests\UpdateSessionTests.cs"
+ if ($LASTEXITCODE -ne 0) { throw 'Update session test compilation failed.' }
+ & "$root\work\UpdateSessionTests.exe"
+ if ($LASTEXITCODE -ne 0) { throw 'Update session tests failed.' }
  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\McpProtocolTests.exe" /reference:System.Web.Extensions.dll "$root\src\McpServer.cs" "$root\tests\McpProtocolTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'MCP protocol test compilation failed.' }
  & "$root\work\McpProtocolTests.exe"
@@ -40,15 +44,15 @@ if ($Test) {
  if ($LASTEXITCODE -ne 0) { throw 'Engine test compilation failed.' }
  & "$root\work\EngineTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'Engine tests failed.' }
- foreach ($fixture in @(@{Name='UpdateFixture';Define='ORIGINAL'}, @{Name='UpdatedFixture';Define='UPDATED'})) {
-  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\$($fixture.Name).exe" "/define:$($fixture.Define)" /reference:System.Web.Extensions.dll "$root\src\Updater.cs" "$root\tests\UpdateFixture.cs"
+ foreach ($fixture in @(@{Name='UpdateFixture';Define='ORIGINAL'}, @{Name='UpdatedFixture';Define='UPDATED'}, @{Name='BrokenStartupFixture';Define='BROKEN_STARTUP'})) {
+  & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\$($fixture.Name).exe" "/define:$($fixture.Define)" /reference:System.Web.Extensions.dll "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\tests\UpdateFixture.cs"
   if ($LASTEXITCODE -ne 0) { throw 'Update fixture compilation failed.' }
  }
- & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\WindowsUpdateTests.exe" /reference:System.Web.Extensions.dll "$root\src\Updater.cs" "$root\tests\WindowsUpdateTests.cs"
+ & $compiler /nologo /target:exe /utf8output /codepage:65001 "/out:$root\work\WindowsUpdateTests.exe" /reference:System.Web.Extensions.dll "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\tests\WindowsUpdateTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'Windows update test compilation failed.' }
- & "$root\work\WindowsUpdateTests.exe" "$root\work\UpdateFixture.exe" "$root\work\UpdatedFixture.exe"
+ & "$root\work\WindowsUpdateTests.exe" "$root\work\UpdateFixture.exe" "$root\work\UpdatedFixture.exe" "$root\work\BrokenStartupFixture.exe"
  if ($LASTEXITCODE -ne 0) { throw 'Windows update replacement/rollback tests failed.' }
- & $compiler /nologo /target:exe /main:UiFlowTests /utf8output /codepage:65001 "/out:$root\work\UiFlowTests.exe" @resources @references "$root\src\App.cs" "$root\src\Appearance.cs" "$root\src\Tutorial.cs" "$root\src\Queue.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\Updater.cs" "$root\tests\UiFlowTests.cs"
+ & $compiler /nologo /target:exe /main:UiFlowTests /utf8output /codepage:65001 "/out:$root\work\UiFlowTests.exe" @resources @references "$root\src\App.cs" "$root\src\Appearance.cs" "$root\src\Tutorial.cs" "$root\src\Queue.cs" "$root\src\Core.cs" "$root\src\EngineDownload.cs" "$root\src\UpdateSession.cs" "$root\src\Updater.cs" "$root\tests\UiFlowTests.cs"
  if ($LASTEXITCODE -ne 0) { throw 'UI flow test compilation failed.' }
  & "$root\work\UiFlowTests.exe" "$root\work\CoreTests.exe"
  if ($LASTEXITCODE -ne 0) { throw 'UI flow tests failed.' }

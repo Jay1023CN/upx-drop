@@ -23,7 +23,8 @@ namespace UpxDrop {
   CancellationTokenSource scanCancellation; bool scanning; int batchDone, batchTotal;
   ComboBox preset, mode, overlay, icons; CheckBox auto, backup, allMethods, exports, relocs, force, autoUpdate; FrameworkElement advanced;
   EntryCollection entries = new EntryCollection();
-  CancellationTokenSource cancellation, updateCancellation; bool busy, closeRequested, updateChecking; string engine, embeddedEngine; PendingUpdate pendingUpdate;
+  CancellationTokenSource cancellation; bool busy, closeRequested; string engine, embeddedEngine;
+  readonly UpdateSession updates = new UpdateSession();
   // Active parallel batch state (UI-thread confined)
   List<Task> activeWorkers;
   UpxRunner activeRunner;
@@ -32,12 +33,17 @@ namespace UpxDrop {
   int activeSuccess, activeFailed, activeSkipped, maxBatchWorkers, nextWaitingIndex;
   long activeSaved;
   readonly string SettingFile;
-  public Program(string settingsPath = null) { SettingFile = settingsPath ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpxDrop", "settings.txt"); }
+  public Program(string settingsPath = null) { SettingFile = string.IsNullOrEmpty(settingsPath) ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UpxDrop", "settings.txt") : settingsPath; }
   T Find<T>(string name) where T : class { return window.FindName(name) as T; }
   [STAThread] public static void Main(string[] args) {
-   var application = new Application(); var program = new Program();
+   var application = new Application(); var program = new Program(Environment.GetEnvironmentVariable("UPXDROP_SETTINGS_PATH"));
    try { program.Initialize(); } catch (Exception ex) { MessageBox.Show(ex.Message, "UPX Drop 启动失败"); return; }
-   program.window.Loaded += async delegate { program.Add(args.Where(a => a != "--no-update-check").ToArray()); if (program.autoUpdate.IsChecked == true && !args.Contains("--no-update-check")) await program.CheckUpdates(false); }; application.Run(program.window);
+   program.window.Loaded += async delegate {
+    program.window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(Updater.ConfirmHealthyStartup));
+    program.Add(args.Where(a => a != "--no-update-check").ToArray());
+    if (program.autoUpdate.IsChecked == true && !args.Contains("--no-update-check")) await program.CheckUpdates(false);
+   };
+   application.Run(program.window);
   }
   void Initialize() {
    using (var stream = typeof(Program).Assembly.GetManifestResourceStream("MainWindow.xaml")) window = (Window)XamlReader.Load(stream);
@@ -120,8 +126,16 @@ namespace UpxDrop {
    };
    Find<Button>("ProjectButton").Click += delegate { OpenProject(); };
    Find<Button>("LicenseButton").Click += delegate { ShowLicenses(); };
+   autoUpdate.Checked += delegate { Save(); };
+   autoUpdate.Unchecked += delegate {
+    Save();
+    if (updates.DisableAutomatic()) {
+     updateStatusText.Text = "自动更新已关闭。";
+     updateButton.Content = "检查更新";
+    }
+   };
    updateButton.Click += async delegate {
-    if (pendingUpdate != null) { if (!busy && !scanning) window.Close(); else summary.Text = "请等待队列完成后关闭软件，更新将在退出后安装。"; }
+    if (updates.Pending != null) { if (!busy && !scanning) window.Close(); else summary.Text = "请等待队列完成后关闭软件，更新将在退出后安装。"; }
     else await CheckUpdates(true);
    };
    start.Click += async delegate { await ProcessQueue(); }; stop.Click += delegate { if (cancellation != null) cancellation.Cancel(); if (scanCancellation != null) scanCancellation.Cancel(); };
@@ -131,32 +145,39 @@ namespace UpxDrop {
    window.PreviewDrop += delegate(object sender, DragEventArgs e) { if (!tutorialOpen && e.Data.GetDataPresent(DataFormats.FileDrop)) Add((string[])e.Data.GetData(DataFormats.FileDrop)); ResetDrop(); e.Handled = true; };
    window.Closing += delegate(object sender, CancelEventArgs e) {
     Save();
-    if (busy || updateChecking || scanning) {
+    if (busy || updates.Active != null || scanning) {
      e.Cancel = true; closeRequested = true;
      if (cancellation != null) cancellation.Cancel();
      if (scanCancellation != null) scanCancellation.Cancel();
-     if (updateCancellation != null) updateCancellation.Cancel();
+     updates.CancelActive();
      summary.Text = "正在停止并清理临时文件…";
     }
    };
-   window.Closed += delegate { if (pendingUpdate != null) { try { Updater.ApplyAfterExit(pendingUpdate); } catch (Exception ex) { MessageBox.Show(ex.Message, "更新未安装，当前版本保留"); } } };
+   window.Closed += delegate {
+    var pending = updates.ForInstall(autoUpdate.IsChecked == true);
+    if (pending != null) { try { Updater.ApplyAfterExit(pending); } catch (Exception ex) { MessageBox.Show(ex.Message, "更新未安装，当前版本保留"); } }
+   };
   }
   async Task CheckUpdates(bool manual) {
-   if (updateChecking) return;
-   updateChecking = true; updateCancellation = new CancellationTokenSource(); updateButton.IsEnabled = false;
-   var attempt = updateCancellation;
+   if (!manual && autoUpdate.IsChecked != true) return;
+   var attempt = updates.Begin(manual);
+   if (attempt == null) return;
+   updateButton.IsEnabled = false;
    updateStatusText.Text = "正在检查新版本…";
    try {
     var updateProgress = new Progress<string>(message => {
-     if (updateChecking && object.ReferenceEquals(updateCancellation, attempt) && !closeRequested) updateStatusText.Text = message;
+     if (updates.IsCurrent(attempt) && !attempt.Token.IsCancellationRequested && !closeRequested) updateStatusText.Text = message;
     });
-    pendingUpdate = await Updater.DownloadLatestAsync(attempt.Token, updateProgress);
-    if (pendingUpdate != null) {
+    var downloaded = await Updater.DownloadLatestAsync(attempt.Token, updateProgress);
+    if (!updates.Accept(attempt, downloaded, autoUpdate.IsChecked == true)) return;
+    if (updates.Pending != null) {
      updateButton.Content = "退出并更新";
-     updateStatusText.Text = "新版 " + pendingUpdate.Version + " 已就绪，退出后安装。";
+     updateStatusText.Text = "新版 " + updates.Pending.Version + " 已就绪，退出后安装。";
     } else updateStatusText.Text = "当前 v" + Updater.CurrentVersion + " · 已是最新版本";
-   } catch (Exception ex) { if (!closeRequested) { updateStatusText.Text = "更新不可用，当前版本可继续使用。"; if (manual) details.Text = ex.Message; } }
-   finally { updateChecking = false; updateCancellation.Dispose(); updateCancellation = null; updateButton.IsEnabled = true; TryClose(); }
+   } catch (PreviousUpdateFailedException ex) {
+    if (!closeRequested && !attempt.Token.IsCancellationRequested) { updateStatusText.Text = ex.Message; if (manual) details.Text = ex.Message; }
+   } catch (Exception ex) { if (!closeRequested && !attempt.Token.IsCancellationRequested) { updateStatusText.Text = "更新不可用，当前版本可继续使用。"; if (manual) details.Text = ex.Message; } }
+   finally { updates.Finish(attempt); updateButton.IsEnabled = true; TryClose(); }
   }
   void OpenProject() { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.RepositoryUrl) { UseShellExecute = true }); } catch (Exception ex) { details.Text = Updater.RepositoryUrl + Environment.NewLine + ex.Message; } }
   void ShowLicenses() {
@@ -173,7 +194,7 @@ namespace UpxDrop {
    public IntPtr Handle { get; private set; }
    public WindowOwner(IntPtr handle) { Handle = handle; }
   }
-  void TryClose() { if (closeRequested && !busy && !scanning && !updateChecking) window.Close(); }
+  void TryClose() { if (closeRequested && !busy && !scanning && updates.Active == null) window.Close(); }
   void UpdateMode() {
    bool packing = mode.SelectedIndex == 0;
    preset.IsEnabled = !busy && packing;

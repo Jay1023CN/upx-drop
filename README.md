@@ -100,11 +100,11 @@ UPX Drop 用来缩小 Windows EXE 和 DLL 文件的体积，把 UPX 命令行做
 <details>
 <summary><b>自动更新与运行目录</b></summary>
 
-默认启动时通过 GitHub API 检查本仓库最新正式 Release。只接受更高的 `v主.次.修订` 版本、名为 `UpxDrop.exe` 的附件和对应 SHA-256；忽略草稿、预发布版和旧版本。优先使用 GitHub 提供的附件 digest，否则使用同一 Release 的 `UpxDrop.exe.sha256`。没有 Release、离线或校验失败均不会替换当前程序。
+默认启动时通过 GitHub API 检查本仓库最新正式 Release。新版本采用北京时间日期编号 `vYYYY.MMDD.N`（当日从 1 开始）；更新只接受更高的规范正式版本、名为 `UpxDrop.exe` 的附件和对应 SHA-256；忽略草稿、预发布版和旧版本。优先使用 GitHub 提供的附件 digest，否则使用同一 Release 的 `UpxDrop.exe.sha256`。没有 Release、离线或校验失败均不会替换当前程序。
 
-下载并校验完成后，底部显示版本，按钮变为“退出并更新”。正常退出后，由 Windows PowerShell 等待主进程结束，重新验证并原子替换 EXE，然后重启。安装目录必须对当前用户可写，不请求管理员权限。安装异常会尝试恢复旧版，并记录到 `%LOCALAPPDATA%\UpxDrop\updates\last-update.log`。GitHub 仓库和 Release 发布权限是更新的信任来源；SHA-256 不是独立的代码签名。
+下载并校验完成后，底部显示版本，按钮变为“退出并更新”。正常退出后，由 Windows PowerShell 等待主进程结束，重新验证并原子替换 EXE，然后重启。安装目录必须对当前用户可写，不请求管理员权限。安装后必须等新版本 GUI 报告启动就绪；若新程序提前退出、超时或无法启动，会校验并尝试原子恢复旧版，关闭本次启动的自动更新后重启旧版。实际替换后的失败版本会被记录，自动与手动检查均不重复安装它；更高版本仍可检查。若回滚本身失败会保留备份以便恢复，并记录到 `%LOCALAPPDATA%\UpxDrop\updates\last-update.log`。GitHub 仓库和 Release 发布权限是更新的信任来源；SHA-256 不是独立的代码签名。
 
-可关闭“自动更新”，或使用 `UpxDrop.exe --no-update-check` 本次离线启动。更新状态不会覆盖压缩队列日志。运行时联网只用于检查/下载版本；不会上传待处理文件。
+取消勾选“自动更新”会停止本次自动检查或下载，并丢弃尚未安装的自动更新；手动点击“检查更新”发起的更新不受影响。也可使用 `UpxDrop.exe --no-update-check` 本次离线启动。更新状态不会覆盖压缩队列日志。运行时联网只用于检查/下载版本；不会上传待处理文件。
 
 
 引擎缓存位于 `%LOCALAPPDATA%\UpxDrop\engine`，用户设置和更新缓存也位于 `%LOCALAPPDATA%\UpxDrop`。单文件分发不代表运行时不产生缓存。
@@ -189,13 +189,13 @@ powershell -ExecutionPolicy Bypass -File .\package.ps1
 - `outputs/UpxDrop.exe`：图形界面用户唯一需要下载的程序。
 - `outputs/UpxDrop.exe.sha256`：自动更新校验附件。
 - `outputs/UpxDrop-cli.exe` 与 `outputs/UpxDrop-cli.exe.sha256`：可选 CLI/MCP 工具及校验附件；不影响 GUI 自动更新。
-- `outputs/UpxDrop-1.5.1-source.zip`：应用完整源码、构建脚本和 UPX 对应完整源码归档；与 EXE 在同一 Release 发布，运行程序不依赖它。
+- `outputs/UpxDrop-2026.1230.1-source.zip`：应用完整源码、构建脚本和 UPX 对应完整源码归档；与 EXE 在同一 Release 发布，运行程序不依赖它。
 
 现有核心测试使用本地 fixture 子进程，覆盖备份、取消、原文件保护、签名检测和选项传递，不等同于真实 UPX 对所有软件的兼容性验证。另有更新元数据/完整性测试、内嵌引擎释放与缓存修复测试、两种窗口大小的 XAML 渲染检查，以及隔离目录只放一个 EXE 的离线启动检查。Windows 更新测试使用独立的旧/新 EXE fixture，验证退出后替换与重启、含中文/空格/单引号的路径，以及新 EXE 无法启动时还原旧程序。压缩文件备份默认关闭；自更新回滚仅在更新安装期间临时保留旧程序，两者相互独立。
 
 可选的 `test-native.ps1` 使用 Visual C++ 开发者命令行或 PATH 中的 MinGW GCC 编译原生 PE fixture，使用内嵌官方 Windows UPX 验证实际压缩、解压、备份和压缩后程序行为；它不影响普通应用构建所需的依赖。
 
-Windows CI 会运行上述真实引擎检查、构建、测试和上传 EXE、校验文件、源码包及界面截图。发布新版本时，同时修改 `src/Updater.cs` 的 `CurrentVersion` 和 `src/AssemblyInfo.cs` 的版本，然后推送匹配的版本标签（例如 `v1.2.0`）；CI 通过后自动创建正式 GitHub Release。普通分支推送仅生成构建产物，不发布版本。
+Windows CI 会运行上述真实引擎检查、构建、测试和上传 EXE、校验文件、源码包及界面截图。发布新版本时，同时修改 `src/Updater.cs` 的 `CurrentVersion`、`src/AssemblyInfo.cs` 和 `app.manifest` 的版本，新增对应的发布说明，再推送匹配的日期标签（例如 `v2026.1230.1`）；CI 通过后自动创建正式 GitHub Release。普通分支推送仅生成构建产物，不发布版本。
 
 新增队列测试覆盖扫描去重、容量限制、取消、搜索和 CSV 转义；WPF 交互测试覆盖重试、筛选、移除、模式切换、处理中追加文件与取消扫描、进度与过滤批量刷新。MCP 协议测试覆盖初始化、发现、工具调用、错误、取消与请求限制；原生验证还通过真实 CLI 和 stdio MCP 处理良性 fixture（新输出、原文件保护、Unicode 和路径权限）。新增交互测试使用隔离的设置目录，不覆盖日常配置。
 

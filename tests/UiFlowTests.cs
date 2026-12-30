@@ -86,6 +86,32 @@ class UiFlowTests {
   var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
   using (var output = File.Create(path)) encoder.Save(output);
  }
+ static void CheckAutoUpdateToggle(Program p, string root) {
+  var checkbox = Control<CheckBox>(p, "AutoUpdate");
+  var session = Field<UpdateSession>(p, "updates");
+  var button = Control<Button>(p, "UpdateButton");
+  var status = Control<TextBlock>(p, "UpdateStatus");
+  checkbox.IsChecked = true;
+  var attempt = session.Begin(false);
+  var stage = new PendingUpdate { Version = "9.0.0", Path = Path.Combine(root, "auto-update-test.exe") };
+  File.WriteAllBytes(stage.Path, new byte[] { 77, 90 });
+  Check(session.Accept(attempt, stage, true), "automatic update fixture becomes ready");
+  session.Finish(attempt);
+  button.Content = "退出并更新";
+  checkbox.IsChecked = false;
+  Check(session.Pending == null && !File.Exists(stage.Path), "unchecking auto-update discards downloaded automatic stage");
+  Check((string)button.Content == "检查更新" && status.Text == "自动更新已关闭。", "unchecking returns update controls to manual check");
+  checkbox.IsChecked = true;
+  attempt = session.Begin(false);
+  checkbox.IsChecked = false;
+  Check(attempt.Token.IsCancellationRequested, "unchecking cancels automatic update in flight");
+  session.Finish(attempt);
+  checkbox.IsChecked = true;
+  var manual = session.Begin(true);
+  checkbox.IsChecked = false;
+  Check(!manual.Token.IsCancellationRequested, "unchecking does not cancel manual update in flight");
+  session.Finish(manual);
+ }
  static void CheckBatchRefresh(Program p, string root) {
   var entries = Field<EntryCollection>(p, "entries");
   var a = new Entry { Path = Path.Combine(root, "aggregate-a.exe"), BeforeBytes = 100 };
@@ -180,6 +206,7 @@ class UiFlowTests {
    Click(p, "ClearButton");
    Call(p, "Add", (object)new[] { folder }); Click(p, "StopButton"); Idle(p);
    Check(entries.Count == 0 && !Control<ProgressBar>(p, "QueueProgress").IsIndeterminate, "stopping an import cancels results and resets scan progress");
+   CheckAutoUpdateToggle(p, root);
    CheckBatchRefresh(p, root);
    Capture(p, Path.Combine(Path.GetDirectoryName(args[0]), "preview-instrument.png"), 1180, 780);
    Capture(p, Path.Combine(Path.GetDirectoryName(args[0]), "preview-instrument-compact.png"), 1060, 700);

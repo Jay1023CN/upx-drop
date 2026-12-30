@@ -19,8 +19,19 @@ jobs:
           $source = Get-Content src/Updater.cs -Raw
           $version = [regex]::Match($source, 'CurrentVersion = "([^"]+)"').Groups[1].Value
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag must match Updater.CurrentVersion.' }
+          if ($version -notmatch '^\d{4}\.\d{4}\.[1-9]\d*$') { throw 'Release version must use yyyy.MMdd.N.' }
+          $parts = $version.Split('.')
+          $null = [DateTime]::ParseExact($parts[0] + $parts[1], 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+          $expected = [Version]("$version.0")
+          if ($expected.Major -lt 2026 -or $expected.Build -gt 65534) { throw 'Release version outside supported range.' }
           $assembly = Get-Content src/AssemblyInfo.cs -Raw
-          if ($assembly -notmatch ('AssemblyFileVersion\("' + [regex]::Escape($version) + '\.0"\)')) { throw 'Assembly version must match updater version.' }
+          foreach ($attribute in @('AssemblyVersion','AssemblyFileVersion')) {
+            $actual = [regex]::Match($assembly, $attribute + '\("([^"]+)"\)').Groups[1].Value
+            if (!$actual -or [Version]$actual -ne $expected) { throw "$attribute must match updater version." }
+          }
+          $manifest = Get-Content app.manifest -Raw
+          $manifestVersion = [regex]::Match($manifest, '<assemblyIdentity version="([^"]+)"').Groups[1].Value
+          if (!$manifestVersion -or [Version]$manifestVersion -ne $expected) { throw 'Manifest must match updater version.' }
       - name: Build and test
         shell: powershell
         run: .\build.ps1 -Test
@@ -30,7 +41,7 @@ jobs:
         run: .\test-native.ps1
       - name: Package single EXE, checksum and matching source
         shell: powershell
-        run: .\package.ps1
+        run: .\package.ps1 -SkipBuild
       - uses: actions/upload-artifact@v4
         if: always()
         with:
